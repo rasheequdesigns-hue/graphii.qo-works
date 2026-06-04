@@ -13,7 +13,7 @@ while ($listener.IsListening) {
     $response.Headers.Add('Expires', '0')
 
     $localPath = $request.Url.LocalPath.TrimStart('/')
-    if ($localPath -eq '') { $localPath = 'h.html' }
+    if ($localPath -eq '') { $localPath = 'index.html' }
     $filePath = Join-Path 'c:\Users\rashe\Downloads\html' $localPath
 
     if (Test-Path $filePath) {

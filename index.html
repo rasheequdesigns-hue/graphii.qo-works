@@ -37,6 +37,7 @@
     const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImF3a3RlaHpveG1kYnJkZXVua3FyIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODA1MDQxODMsImV4cCI6MjA5NjA4MDE4M30.lX8HtwvwIz4xEJUVH5CAgVxTYL2Le44PzbtZQ_1epDI';
     const db = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
     let users = [], tasks = [], portfolioItems = [], resourcesList = [], currentUser = null, currentLogo = null;
+    let activeChatUser = null, chatInterval = null;
 
     async function loadLogo() {
         const {data, error} = await db.from('settings').select('value').eq('key', 'logo_url').single();
@@ -71,7 +72,203 @@
     }
 
     function showScreen(id) { ['auth-screen','signup-screen','main-screen'].forEach(s => document.getElementById(s).classList.add('hidden')); document.getElementById(id).classList.remove('hidden'); }
-    function showPage(page) { ['page-dashboard','page-portfolio','page-resources','page-settings'].forEach(p => document.getElementById(p).classList.add('hidden')); document.getElementById('page-'+page).classList.remove('hidden'); document.querySelectorAll('.page-tab').forEach(t => t.classList.remove('active')); document.getElementById('tab-'+page).classList.add('active'); }
+    function showPage(page) { 
+    ['page-dashboard','page-portfolio','page-resources','page-chat','page-settings'].forEach(p => document.getElementById(p).classList.add('hidden')); 
+    document.getElementById('page-'+page).classList.remove('hidden'); 
+    document.querySelectorAll('.page-tab').forEach(t => t.classList.remove('active')); 
+    document.getElementById('tab-'+page).classList.add('active'); 
+    
+    if(page === 'chat') { initChat(); } 
+    else if(page === 'portfolio') { renderPortfolio(); }
+    else if(page === 'resources') { renderResources(); }
+    else { clearInterval(chatInterval); }
+}
+
+function initChat() {
+    loadChatUsers();
+    if(currentUser.role === 'admin') document.getElementById('admin-chat-tools').classList.remove('hidden');
+}
+
+async function loadChatUsers() {
+    const allUsers = await loadUsers();
+    const list = document.getElementById('chat-user-list');
+    list.innerHTML = '';
+    allUsers.filter(u => u.id !== currentUser.id).forEach(u => {
+        const isActive = activeChatUser && activeChatUser.id === u.id;
+        list.innerHTML += `
+            <div onclick="selectChatUser('${u.id}')" class="flex items-center gap-3 p-3 rounded-xl cursor-pointer transition-all ${isActive ? 'bg-brand/10 text-brand border border-brand/20' : 'hover:bg-neutral-800 text-neutral-400'}">
+                <div class="w-8 h-8 rounded-full bg-neutral-800 flex items-center justify-center font-bold text-xs">${u.name.charAt(0)}</div>
+                <div class="flex-1 overflow-hidden">
+                    <p class="text-xs font-bold truncate">${u.name}</p>
+                    <p class="text-[10px] opacity-50 uppercase tracking-tighter">${u.role}</p>
+                </div>
+            </div>`;
+    });
+}
+
+async function selectChatUser(userId) {
+    const allUsers = await loadUsers();
+    activeChatUser = allUsers.find(u => u.id === userId);
+    document.getElementById('chat-empty-state').classList.add('hidden');
+    document.getElementById('chat-active-state').classList.remove('hidden');
+    document.getElementById('active-chat-name').innerText = activeChatUser.name;
+    document.getElementById('active-chat-role').innerText = activeChatUser.role;
+    document.getElementById('active-chat-avatar').innerText = activeChatUser.name.charAt(0);
+    loadChatUsers(); // Refresh list to show active state
+    loadMessages();
+    clearInterval(chatInterval);
+    chatInterval = setInterval(loadMessages, 3000); // Poll every 3 seconds
+}
+
+async function loadMessages() {
+    if(!activeChatUser) return;
+    const {data, error} = await db.from('messages')
+        .select('*')
+        .or(`and(sender_id.eq."${currentUser.id}",receiver_id.eq."${activeChatUser.id}"),and(sender_id.eq."${activeChatUser.id}",receiver_id.eq."${currentUser.id}")`)
+        .order('created_at', {ascending: true});
+    
+    if(error) return;
+    const msgContainer = document.getElementById('chat-messages');
+    const atBottom = msgContainer.scrollHeight - msgContainer.scrollTop <= msgContainer.clientHeight + 100;
+    
+    msgContainer.innerHTML = '';
+    data.forEach(m => {
+        const isMine = m.sender_id === currentUser.id;
+        msgContainer.innerHTML += `
+            <div class="flex ${isMine ? 'justify-end' : 'justify-start'}">
+                <div class="max-w-[80%] p-3 rounded-2xl text-xs ${isMine ? 'bg-brand text-white rounded-tr-none' : 'bg-neutral-800 text-neutral-200 rounded-tl-none'}">
+                    ${m.content}
+                    <p class="text-[8px] mt-1 opacity-50 text-right">${new Date(m.created_at).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})}</p>
+                </div>
+            </div>`;
+    });
+    if(atBottom) msgContainer.scrollTop = msgContainer.scrollHeight;
+}
+
+async function handleSendMessage(e) {
+    e.preventDefault();
+    const input = document.getElementById('chat-input');
+    const content = input.value.trim();
+    if(!content || !activeChatUser) return;
+    input.value = '';
+    const {error} = await db.from('messages').insert([{
+        sender_id: currentUser.id,
+        receiver_id: activeChatUser.id,
+        content: content
+    }]);
+    if(error) showNotification('Failed to send message', 'error');
+    loadMessages();
+}
+
+async function downloadAndPurgeChat() {
+    if(!confirm('Export all chat history to CSV and purge database? This cannot be undone.')) return;
+    const {data, error} = await db.from('messages').select('*, sender:users!sender_id(name), receiver:users!receiver_id(name)');
+    if(error || !data.length) { showNotification('No messages to export', 'error'); return; }
+    
+    // Convert to CSV
+    let csv = 'Date,Sender,Receiver,Message\n';
+    data.forEach(m => {
+        csv += `"${new Date(m.created_at).toLocaleString()}","${m.sender.name}","${m.receiver.name}","${m.content.replace(/"/g, '""')}"\n`;
+    });
+    
+    // Download
+    const blob = new Blob([csv], {type: 'text/csv'});
+    const url = window.URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `chat_backup_${new Date().toISOString().split('T')[0]}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    window.URL.revokeObjectURL(url);
+    
+    // Purge
+    const {error: delError} = await db.from('messages').delete().neq('id', '00000000-0000-0000-0000-000000000000'); // Delete all
+    if(delError) {
+        showNotification('Exported but purge failed: ' + delError.message, 'error');
+    } else {
+        showNotification('Chat history exported and database purged!');
+        if(activeChatUser) loadMessages();
+    }
+}
+
+function generateInvoice(taskId) {
+    const task = tasks.find(t => t.id === taskId);
+    const designer = users.find(u => u.id === task.designer_id);
+    const logoHtml = currentLogo ? `<img src="${currentLogo}" style="height: 60px;">` : `<h1 style="color: #65B32E;">graphi.qo</h1>`;
+    
+    const invoiceWindow = window.open('', '_blank');
+    invoiceWindow.document.write(`
+        <html>
+        <head>
+            <title>Invoice - ${task.title}</title>
+            <style>
+                body { font-family: 'Inter', sans-serif; padding: 40px; color: #333; }
+                .header { display: flex; justify-content: space-between; border-bottom: 2px solid #eee; padding-bottom: 20px; }
+                .details { margin-top: 40px; }
+                .table { width: 100%; border-collapse: collapse; margin-top: 20px; }
+                .table th, .table td { text-align: left; padding: 12px; border-bottom: 1px solid #eee; }
+                .total { margin-top: 20px; text-align: right; font-size: 20px; font-weight: bold; color: #65B32E; }
+                .footer { margin-top: 100px; font-size: 12px; color: #999; text-align: center; }
+                @media print { .no-print { display: none; } }
+            </style>
+        </head>
+        <body>
+            <div class="header">
+                <div>${logoHtml}</div>
+                <div style="text-align: right;">
+                    <h2>INVOICE</h2>
+                    <p>#INV-${task.id.substring(0,8).toUpperCase()}</p>
+                    <p>Date: ${new Date(task.date).toLocaleDateString()}</p>
+                </div>
+            </div>
+            <div class="details">
+                <p><strong>To:</strong> ${designer.name}</p>
+                <p><strong>Project:</strong> ${task.title}</p>
+            </div>
+            <table class="table">
+                <thead><tr><th>Description</th><th>Status</th><th>Amount</th></tr></thead>
+                <tbody><tr><td>Design services for "${task.title}"</td><td>${task.status.toUpperCase()}</td><td>₹${task.amount}</td></tr></tbody>
+            </table>
+            <div class="total">Total Amount: ₹${task.amount}</div>
+            <div class="footer">This is an automatically generated invoice from graphi.qo works workspace portal.</div>
+            <div class="no-print" style="margin-top: 40px;"><button onclick="window.print()" style="padding: 10px 20px; background: #65B32E; color: white; border: none; border-radius: 5px; cursor: pointer;">Print Invoice</button></div>
+        </body>
+        </html>
+    `);
+    invoiceWindow.document.close();
+}
+
+async function handleDeleteUser(userId) {
+    if(userId === currentUser.id) { showNotification('You cannot delete your own account.', 'error'); return; }
+    if(!confirm('Are you sure you want to delete this user? All their tasks, portfolio items, and chat history will be permanently removed.')) return;
+    
+    const {error} = await db.from('users').delete().eq('id', userId);
+    if(error) {
+        showNotification('Error deleting user: ' + error.message, 'error');
+    } else {
+        showNotification('User and all associated data deleted successfully.');
+        users = await loadUsers();
+        tasks = await loadTasks();
+        renderUsersTab();
+        renderAdminStats();
+        renderAdminTasks();
+    }
+}
+
+async function messageAdmin() {
+    const allUsers = await loadUsers();
+    const admin = allUsers.find(u => u.role === 'admin');
+    if(!admin) {
+        showNotification('No administrator found in the system.', 'error');
+        return;
+    }
+    messageUser(admin.id);
+}
+
+function messageUser(userId) {
+    showPage('chat');
+    selectChatUser(userId);
+}
     
     function checkPaymentReminders() {
         if (!currentUser) return;
@@ -164,6 +361,7 @@
                     <div class="page-tab active whitespace-nowrap" id="tab-dashboard" onclick="showPage('dashboard')"><i class="fa-solid fa-gauge-high mr-1"></i>Dashboard</div>
                     <div class="page-tab whitespace-nowrap" id="tab-portfolio" onclick="showPage('portfolio')"><i class="fa-solid fa-images mr-1"></i>Portfolio</div>
                     <div class="page-tab whitespace-nowrap" id="tab-resources" onclick="showPage('resources')"><i class="fa-solid fa-folder-open mr-1"></i>Resources</div>
+                    <div class="page-tab whitespace-nowrap" id="tab-chat" onclick="showPage('chat')"><i class="fa-solid fa-comments mr-1"></i>Chat</div>
                     <div class="page-tab whitespace-nowrap" id="tab-settings" onclick="showPage('settings')"><i class="fa-solid fa-gear mr-1"></i>Settings</div>
                 </div>
 
@@ -253,9 +451,9 @@
                     </div>
                     <div id="pending-invites-section" class="hidden bg-neutral-900 p-4 sm:p-6 rounded-2xl border border-neutral-800 shadow-xl"><h3 class="text-lg font-bold text-white mb-4 flex items-center gap-2"><i class="fa-solid fa-hourglass-half text-orange-400"></i>Pending Invites</h3><div id="pending-invites-list" class="space-y-3"></div></div>
                     <div class="bg-neutral-900 p-4 sm:p-6 rounded-2xl border border-neutral-800 shadow-xl">
-                        <h3 class="text-lg font-bold text-white mb-5 flex items-center gap-2"><i class="fa-solid fa-users text-brand"></i>All Users</h3>
-                        <div class="overflow-x-auto -mx-4 sm:mx-0 px-4 sm:px-0"><table class="w-full text-left border-collapse min-w-[600px]"><thead><tr class="border-b border-neutral-800 text-xs font-bold text-neutral-500 uppercase tracking-wider"><th class="pb-3 text-center w-10">#</th><th class="pb-3 px-2">Name</th><th class="pb-3 px-2">Username</th><th class="pb-3 px-2">Password</th><th class="pb-3 px-2 text-center">Role</th><th class="pb-3 text-right">Created</th></tr></thead><tbody id="admin-users-tbody" class="text-sm divide-y divide-neutral-800/40"></tbody></table></div>
-                    </div>
+                <h3 class="text-lg font-bold text-white mb-5 flex items-center gap-2"><i class="fa-solid fa-users text-brand"></i>All Users</h3>
+                <div class="overflow-x-auto -mx-4 sm:mx-0 px-4 sm:px-0"><table class="w-full text-left border-collapse min-w-[600px]"><thead><tr class="border-b border-neutral-800 text-xs font-bold text-neutral-500 uppercase tracking-wider"><th class="pb-3 text-center w-10">#</th><th class="pb-3 px-2">Name</th><th class="pb-3 px-2">Username</th><th class="pb-3 px-2">Password</th><th class="pb-3 px-2 text-center">Role</th><th class="pb-3 px-2">Created</th><th class="pb-3 text-right">Action</th></tr></thead><tbody id="admin-users-tbody" class="text-sm divide-y divide-neutral-800/40"></tbody></table></div>
+            </div>
                 </div>
                 <div id="admin-settings-panel" class="hidden space-y-8">
                     <div class="bg-neutral-900 p-4 sm:p-6 rounded-2xl border border-neutral-800 shadow-xl">
@@ -281,15 +479,45 @@
                                 </div>
                             </div>
                         </div>
+                        
+                        <!-- Storage Setup Helper -->
+                        <div class="mt-8 pt-8 border-t border-neutral-800">
+                            <h4 class="text-sm font-bold text-white mb-4 flex items-center gap-2"><i class="fa-solid fa-screwdriver-wrench text-brand"></i>Storage Bucket Setup Guide</h4>
+                            <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                                <div class="p-4 bg-neutral-950 border border-neutral-800 rounded-xl">
+                                    <p class="text-xs font-bold text-brand uppercase mb-2">1. Resources Bucket</p>
+                                    <p class="text-[10px] text-neutral-500 leading-relaxed mb-3">Required for large design files (PSD, AI, etc). Cannot be stored in database due to size.</p>
+                                    <ul class="text-[10px] text-neutral-400 space-y-1 mb-3">
+                                        <li>• Go to <b>Supabase Dashboard</b></li>
+                                        <li>• Click <b>Storage</b> (Left Sidebar)</li>
+                                        <li>• Click <b>New Bucket</b></li>
+                                        <li>• Name: <code class="bg-neutral-800 px-1 rounded text-white">resources</code></li>
+                                        <li>• Set to <b>Public</b> (Crucial!)</li>
+                                    </ul>
+                                </div>
+                                <div class="p-4 bg-neutral-950 border border-neutral-800 rounded-xl">
+                                    <p class="text-xs font-bold text-blue-400 uppercase mb-2">2. Portfolio & Logo</p>
+                                    <p class="text-[10px] text-neutral-500 leading-relaxed">
+                                        <span class="text-green-500 font-bold">FIXED:</span> Portfolio images and website logos now work <b>automatically</b> without any bucket setup!
+                                    </p>
+                                </div>
+                            </div>
+                        </div>
                     </div>
                 </div>
             </div>
             <!-- DESIGNER -->
             <div id="designer-dashboard" class="hidden space-y-8">
-                <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                    <div class="bg-neutral-900 p-5 rounded-2xl border border-neutral-800 shadow-xl flex items-center gap-4"><div class="p-3 bg-neutral-800 rounded-xl text-neutral-300"><i class="fa-solid fa-palette text-xl"></i></div><div><p class="text-xs font-semibold text-neutral-500 uppercase tracking-wider">My Works</p><h4 id="designer-stat-total" class="text-2xl font-black text-white mt-1">0</h4></div></div>
-                    <div class="bg-neutral-900 p-5 rounded-2xl border border-neutral-800 shadow-xl flex items-center gap-4"><div class="p-3 bg-orange-500/10 rounded-xl text-orange-500"><i class="fa-solid fa-spinner fa-spin text-xl"></i></div><div><p class="text-xs font-semibold text-neutral-500 uppercase tracking-wider">Pending</p><h4 id="designer-stat-pending" class="text-2xl font-black text-white mt-1">₹0</h4></div></div>
-                    <div class="bg-neutral-900 p-5 rounded-2xl border border-brand/20 shadow-xl flex items-center gap-4"><div class="p-3 bg-brand/10 rounded-xl text-brand"><i class="fa-solid fa-money-bill-transfer text-xl"></i></div><div><p class="text-xs font-semibold text-neutral-500 uppercase tracking-wider">Received</p><h4 id="designer-stat-paid" class="text-2xl font-black text-brand mt-1">₹0</h4></div></div>
+                <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                    <div class="grid grid-cols-1 sm:grid-cols-3 gap-4 flex-1">
+                        <div class="bg-neutral-900 p-5 rounded-2xl border border-neutral-800 shadow-xl flex items-center gap-4"><div class="p-3 bg-neutral-800 rounded-xl text-neutral-300"><i class="fa-solid fa-palette text-xl"></i></div><div><p class="text-xs font-semibold text-neutral-500 uppercase tracking-wider">My Works</p><h4 id="designer-stat-total" class="text-2xl font-black text-white mt-1">0</h4></div></div>
+                        <div class="bg-neutral-900 p-5 rounded-2xl border border-neutral-800 shadow-xl flex items-center gap-4"><div class="p-3 bg-orange-500/10 rounded-xl text-orange-500"><i class="fa-solid fa-spinner fa-spin text-xl"></i></div><div><p class="text-xs font-semibold text-neutral-500 uppercase tracking-wider">Pending</p><h4 id="designer-stat-pending" class="text-2xl font-black text-white mt-1">₹0</h4></div></div>
+                        <div class="bg-neutral-900 p-5 rounded-2xl border border-brand/20 shadow-xl flex items-center gap-4"><div class="p-3 bg-brand/10 rounded-xl text-brand"><i class="fa-solid fa-money-bill-transfer text-xl"></i></div><div><p class="text-xs font-semibold text-neutral-500 uppercase tracking-wider">Received</p><h4 id="designer-stat-paid" class="text-2xl font-black text-brand mt-1">₹0</h4></div></div>
+                    </div>
+                    <button onclick="messageAdmin()" class="w-full sm:w-auto px-6 py-4 bg-brand/10 text-brand hover:bg-brand hover:text-white rounded-2xl transition-all border border-brand/20 font-bold flex items-center justify-center gap-2 shadow-lg shadow-brand/10 shrink-0">
+                        <i class="fa-solid fa-headset text-lg"></i>
+                        <span>Message Admin</span>
+                    </button>
                 </div>
                 <div class="bg-neutral-900 p-4 sm:p-6 rounded-2xl border border-neutral-800 shadow-xl">
                     <h3 class="text-lg font-bold text-white mb-5 flex items-center gap-2"><i class="fa-solid fa-history text-brand"></i>My Project History</h3>
@@ -311,12 +539,12 @@
                     <div><label class="block text-xs font-bold text-neutral-400 uppercase tracking-wider mb-2">Project Title</label><input id="pf-title" type="text" required class="w-full bg-neutral-950 border border-neutral-800 rounded-xl px-4 py-3 text-sm text-white focus:outline-none focus:border-brand transition-colors"></div>
                     <div><label class="block text-xs font-bold text-neutral-400 uppercase tracking-wider mb-2">Designer Name</label><input id="pf-designer" type="text" required class="w-full bg-neutral-950 border border-neutral-800 rounded-xl px-4 py-3 text-sm text-white focus:outline-none focus:border-brand transition-colors"></div>
                     <div><label class="block text-xs font-bold text-neutral-400 uppercase tracking-wider mb-2">Category</label><select id="pf-category" class="w-full bg-neutral-950 border border-neutral-800 rounded-xl px-4 py-3 text-sm text-white focus:outline-none focus:border-brand transition-colors"><option>Logo Design</option><option>Branding</option><option>Packaging</option><option>Social Media</option><option>Poster/Flyer</option><option>Illustration</option><option>General</option></select></div>
-                    <div><label class="block text-xs font-bold text-neutral-400 uppercase tracking-wider mb-2">Image File</label><input id="pf-image" type="file" accept="image/*" class="w-full bg-neutral-950 border border-neutral-800 rounded-xl px-4 py-2.5 text-sm text-white focus:outline-none focus:border-brand transition-colors file:mr-3 file:py-1 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-bold file:bg-brand/10 file:text-brand"></div>
+                    <div><label class="block text-xs font-bold text-neutral-400 uppercase tracking-wider mb-2">Image File (Optional)</label><input id="pf-image" type="file" accept="image/*" class="w-full bg-neutral-950 border border-neutral-800 rounded-xl px-4 py-2.5 text-sm text-white focus:outline-none focus:border-brand transition-colors file:mr-3 file:py-1 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-bold file:bg-brand/10 file:text-brand"></div>
                     <div class="sm:col-span-2"><label class="block text-xs font-bold text-neutral-400 uppercase tracking-wider mb-2">Description</label><textarea id="pf-desc" rows="2" class="w-full bg-neutral-950 border border-neutral-800 rounded-xl px-4 py-3 text-sm text-white focus:outline-none focus:border-brand transition-colors"></textarea></div>
                     <div class="sm:col-span-2"><button type="submit" class="w-full py-3 bg-brand hover:bg-brand-dark text-white font-bold text-sm rounded-xl transition-all flex items-center justify-center gap-2"><i class="fa-solid fa-upload"></i>Upload to Portfolio</button></div>
                 </form>
             </div>
-            <div id="portfolio-grid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6"></div>
+            <div id="portfolio-grid" class="columns-1 sm:columns-2 lg:columns-3 gap-6 space-y-6"></div>
             <div id="portfolio-empty" class="hidden py-16 text-center text-neutral-600"><i class="fa-solid fa-images text-3xl mb-3 block"></i><p>No portfolio items yet.</p></div>
         </div>
 
@@ -331,7 +559,8 @@
                 <form onsubmit="handleUploadResource(event)" class="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div><label class="block text-xs font-bold text-neutral-400 uppercase tracking-wider mb-2">Resource Title</label><input id="res-title" type="text" required class="w-full bg-neutral-950 border border-neutral-800 rounded-xl px-4 py-3 text-sm text-white focus:outline-none focus:border-brand transition-colors"></div>
                     <div><label class="block text-xs font-bold text-neutral-400 uppercase tracking-wider mb-2">Category</label><select id="res-category" class="w-full bg-neutral-950 border border-neutral-800 rounded-xl px-4 py-3 text-sm text-white focus:outline-none focus:border-brand transition-colors"><option>PSD</option><option>AI</option><option>PNG</option><option>JPG</option><option>Font</option><option>SVG</option><option>Template</option><option>Other</option></select></div>
-                    <div class="sm:col-span-2"><label class="block text-xs font-bold text-neutral-400 uppercase tracking-wider mb-2">File</label><input id="res-file" type="file" required class="w-full bg-neutral-950 border border-neutral-800 rounded-xl px-4 py-2.5 text-sm text-white focus:outline-none focus:border-brand transition-colors file:mr-3 file:py-1 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-bold file:bg-brand/10 file:text-brand"></div>
+                    <div><label class="block text-xs font-bold text-neutral-400 uppercase tracking-wider mb-2">Main File (PSD, AI, etc)</label><input id="res-file" type="file" required class="w-full bg-neutral-950 border border-neutral-800 rounded-xl px-4 py-2.5 text-sm text-white focus:outline-none focus:border-brand transition-colors file:mr-3 file:py-1 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-bold file:bg-brand/10 file:text-brand"></div>
+                    <div><label class="block text-xs font-bold text-neutral-400 uppercase tracking-wider mb-2">Preview Image (Optional)</label><input id="res-image" type="file" accept="image/*" class="w-full bg-neutral-950 border border-neutral-800 rounded-xl px-4 py-2.5 text-sm text-white focus:outline-none focus:border-brand transition-colors file:mr-3 file:py-1 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-bold file:bg-blue-500/10 file:text-blue-400"></div>
                     <div class="sm:col-span-2"><label class="block text-xs font-bold text-neutral-400 uppercase tracking-wider mb-2">Description</label><textarea id="res-desc" rows="2" class="w-full bg-neutral-950 border border-neutral-800 rounded-xl px-4 py-3 text-sm text-white focus:outline-none focus:border-brand transition-colors"></textarea></div>
                     <div class="sm:col-span-2"><button type="submit" class="w-full py-3 bg-brand hover:bg-brand-dark text-white font-bold text-sm rounded-xl transition-all flex items-center justify-center gap-2"><i class="fa-solid fa-upload"></i>Upload Resource</button></div>
                 </form>
@@ -347,8 +576,55 @@
                 <button onclick="filterResources('Template')" class="res-filter whitespace-nowrap px-3 py-1.5 text-xs font-bold rounded-lg bg-neutral-800 text-neutral-400 border border-neutral-700">Template</button>
                 <button onclick="filterResources('Other')" class="res-filter whitespace-nowrap px-3 py-1.5 text-xs font-bold rounded-lg bg-neutral-800 text-neutral-400 border border-neutral-700">Other</button>
             </div>
-            <div id="resources-grid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4"></div>
+            <div id="resources-grid" class="columns-1 sm:columns-2 lg:columns-3 gap-6 space-y-6"></div>
             <div id="resources-empty" class="hidden py-16 text-center text-neutral-600"><i class="fa-solid fa-box-archive text-3xl mb-3 block"></i><p>No resources uploaded yet.</p></div>
+        </div>
+
+        <!-- ===== PAGE: CHAT ===== -->
+        <div id="page-chat" class="hidden h-[calc(100vh-200px)] min-h-[500px]">
+            <div class="grid grid-cols-1 md:grid-cols-4 h-full bg-neutral-900 rounded-2xl border border-neutral-800 shadow-xl overflow-hidden">
+                <!-- User List -->
+                <div class="col-span-1 border-r border-neutral-800 flex flex-col">
+                    <div class="p-4 border-b border-neutral-800 bg-neutral-950/50">
+                        <h3 class="text-sm font-bold text-white flex items-center gap-2"><i class="fa-solid fa-users text-brand"></i>Contacts</h3>
+                    </div>
+                    <div id="chat-user-list" class="flex-1 overflow-y-auto p-2 space-y-1">
+                        <!-- Contacts will be loaded here -->
+                    </div>
+                    <div id="admin-chat-tools" class="hidden p-4 border-t border-neutral-800 bg-neutral-950/50 space-y-2">
+                        <button onclick="downloadAndPurgeChat()" class="w-full py-2 bg-brand/10 text-brand hover:bg-brand hover:text-white text-[10px] font-bold rounded-lg transition-all flex items-center justify-center gap-2">
+                            <i class="fa-solid fa-file-export"></i>Export & Purge
+                        </button>
+                    </div>
+                </div>
+                <!-- Chat Area -->
+                <div id="chat-window" class="col-span-3 flex flex-col bg-neutral-950/20">
+                    <div id="chat-empty-state" class="flex-1 flex flex-col items-center justify-center text-neutral-600">
+                        <i class="fa-solid fa-comments text-4xl mb-3 opacity-20"></i>
+                        <p class="text-sm">Select a contact to start chatting</p>
+                    </div>
+                    <div id="chat-active-state" class="hidden flex-1 flex flex-col h-full">
+                        <div class="p-4 border-b border-neutral-800 bg-neutral-900/50 flex items-center justify-between">
+                            <div class="flex items-center gap-3">
+                                <div id="active-chat-avatar" class="w-8 h-8 rounded-full bg-brand/20 flex items-center justify-center text-brand font-bold text-xs"></div>
+                                <div>
+                                    <h4 id="active-chat-name" class="text-sm font-bold text-white"></h4>
+                                    <span id="active-chat-role" class="text-[10px] text-neutral-500 uppercase font-bold tracking-wider"></span>
+                                </div>
+                            </div>
+                        </div>
+                        <div id="chat-messages" class="flex-1 overflow-y-auto p-4 space-y-4">
+                            <!-- Messages will be loaded here -->
+                        </div>
+                        <form onsubmit="handleSendMessage(event)" class="p-4 bg-neutral-900/50 border-t border-neutral-800 flex gap-3">
+                            <input id="chat-input" type="text" placeholder="Type your message..." required class="flex-1 bg-neutral-950 border border-neutral-800 rounded-xl px-4 py-2 text-sm text-white focus:outline-none focus:border-brand transition-colors">
+                            <button type="submit" class="p-3 bg-brand hover:bg-brand-dark text-white rounded-xl transition-all shadow-lg shadow-brand/20">
+                                <i class="fa-solid fa-paper-plane"></i>
+                            </button>
+                        </form>
+                    </div>
+                </div>
+            </div>
         </div>
 
         <!-- ===== PAGE: SETTINGS ===== -->
@@ -548,8 +824,10 @@ function renderAdminTasks(){
     if(!ft.length){document.getElementById('admin-empty-state').classList.remove('hidden');} else {
         document.getElementById('admin-empty-state').classList.add('hidden');
         ft.forEach((t,i)=>{const d=users.find(u=>u.id==t.designer_id),sc=t.status==='paid'?'bg-brand/10 text-brand ring-1 ring-brand/20':'bg-orange-500/10 text-orange-400 ring-1 ring-orange-500/20';
-        const ab=t.status==='pending'?`<button onclick="handleMarkPaid('${t.id}')" class="px-2 py-1 text-xs bg-brand/10 text-brand hover:bg-brand hover:text-white rounded-lg transition-colors border border-brand/30">Mark Paid</button>`:`<span class="text-xs text-neutral-500 italic">Done</span>`;
-        tbody.innerHTML+=`<tr class="hover:bg-neutral-800/10"><td class="py-3 text-center text-xs text-neutral-600">${i+1}</td><td class="py-3 px-2 text-xs text-neutral-400">${t.date}</td><td class="py-3 px-2 text-xs font-semibold text-white">${t.title}</td><td class="py-3 px-2 text-xs text-neutral-300">${d?d.name:'?'}</td><td class="py-3 px-2 text-xs font-bold text-brand">₹${t.amount}</td><td class="py-3 px-2 text-center"><span class="px-2 py-0.5 text-[10px] uppercase font-bold rounded-full ${sc}">${t.status}</span></td><td class="py-3 text-right">${ab}</td></tr>`;});
+        const ab=t.status==='pending'?`<button onclick="handleMarkPaid('${t.id}')" class="px-2 py-1 text-[10px] bg-brand/10 text-brand hover:bg-brand hover:text-white rounded-lg transition-colors border border-brand/30">Mark Paid</button>`:`<span class="text-[10px] text-neutral-500 italic">Done</span>`;
+        const ib=`<button onclick="generateInvoice('${t.id}')" class="px-2 py-1 text-[10px] bg-neutral-800 text-neutral-400 hover:text-white rounded-lg transition-colors border border-neutral-700 ml-1"><i class="fa-solid fa-file-invoice"></i></button>`;
+        const mb=d?`<button onclick="messageUser('${d.id}')" class="ml-1 text-brand hover:text-brand-dark transition-colors"><i class="fa-solid fa-comment-dots"></i></button>`:'';
+        tbody.innerHTML+=`<tr class="hover:bg-neutral-800/10"><td class="py-3 text-center text-xs text-neutral-600">${i+1}</td><td class="py-3 px-2 text-xs text-neutral-400">${t.date}</td><td class="py-3 px-2 text-xs font-semibold text-white">${t.title}</td><td class="py-3 px-2 text-xs text-neutral-300 flex items-center gap-2"><span>${d?d.name:'?'}</span>${mb}</td><td class="py-3 px-2 text-xs font-bold text-brand">₹${t.amount}</td><td class="py-3 px-2 text-center"><span class="px-2 py-0.5 text-[10px] uppercase font-bold rounded-full ${sc}">${t.status}</span></td><td class="py-3 text-right flex items-center justify-end">${ab}${ib}</td></tr>`;});
     }
 }
 async function handleAddTask(e){ e.preventDefault(); const ti=document.getElementById('new-task-title'),ds=document.getElementById('new-task-designer'),am=document.getElementById('new-task-amount');
@@ -561,7 +839,8 @@ async function handleMarkPaid(id){ const {error}=await db.from('tasks').update({
 async function renderUsersTab(){
     users=await loadUsers(); const tbody=document.getElementById('admin-users-tbody'); tbody.innerHTML='';
     users.forEach((u,i)=>{const rc=u.role==='admin'?'bg-brand/10 text-brand ring-1 ring-brand/20':'bg-blue-500/10 text-blue-400 ring-1 ring-blue-500/20';
-    tbody.innerHTML+=`<tr class="hover:bg-neutral-800/10"><td class="py-3 text-center text-xs text-neutral-600">${i+1}</td><td class="py-3 px-2 text-xs font-semibold text-white">${u.name}</td><td class="py-3 px-2 text-xs text-neutral-300 font-mono">${u.username||'-'}</td><td class="py-3 px-2 text-xs text-neutral-300 font-mono">${u.password||'-'}</td><td class="py-3 px-2 text-center"><span class="px-2 py-0.5 text-[10px] uppercase font-bold rounded-full ${rc}">${u.role}</span></td><td class="py-3 text-right text-xs text-neutral-500">${u.created_at?new Date(u.created_at).toLocaleDateString():'-'}</td></tr>`;});
+    const db=u.id!==currentUser.id?`<button onclick="handleDeleteUser('${u.id}')" class="text-red-500 hover:text-red-400 p-2"><i class="fa-solid fa-trash-can"></i></button>`:'';
+    tbody.innerHTML+=`<tr class="hover:bg-neutral-800/10"><td class="py-3 text-center text-xs text-neutral-600">${i+1}</td><td class="py-3 px-2 text-xs font-semibold text-white">${u.name}</td><td class="py-3 px-2 text-xs text-neutral-300 font-mono">${u.username||'-'}</td><td class="py-3 px-2 text-xs text-neutral-300 font-mono">${u.password||'-'}</td><td class="py-3 px-2 text-center"><span class="px-2 py-0.5 text-[10px] uppercase font-bold rounded-full ${rc}">${u.role}</span></td><td class="py-3 px-2 text-xs text-neutral-500">${u.created_at?new Date(u.created_at).toLocaleDateString():'-'}</td><td class="py-3 text-right">${db}</td></tr>`;});
     const invites=await loadPendingInvites(),sec=document.getElementById('pending-invites-section'),list=document.getElementById('pending-invites-list');
     if(invites.length){sec.classList.remove('hidden');list.innerHTML='';invites.forEach(inv=>{const link=`${window.location.origin}${window.location.pathname}?invite=${inv.token}`;
     list.innerHTML+=`<div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3 bg-neutral-950 border border-neutral-800 rounded-xl"><div><span class="text-xs font-bold text-white uppercase">${inv.role}</span><span class="text-[10px] text-neutral-500 ml-2">${new Date(inv.created_at).toLocaleDateString()}</span></div><div class="flex items-center gap-2"><input type="text" value="${link}" readonly class="bg-neutral-900 border border-neutral-800 rounded-lg px-3 py-1.5 text-[10px] text-white font-mono w-60 focus:outline-none"><button onclick="navigator.clipboard.writeText('${link}');showNotification('Copied!')" class="px-3 py-1.5 bg-brand/10 text-brand text-[10px] font-bold rounded-lg">Copy</button><button onclick="cancelInvite('${inv.token}')" class="px-3 py-1.5 bg-red-500/10 text-red-400 text-[10px] font-bold rounded-lg">Cancel</button></div></div>`;});} else sec.classList.add('hidden');
@@ -578,7 +857,7 @@ function initDesignerDashboard(){ if(!currentUser)return; const mt=tasks.filter(
 function renderDesignerTasks(mt){ const tbody=document.getElementById('designer-task-tbody'); tbody.innerHTML='';
     if(!mt.length){document.getElementById('designer-empty-state').classList.remove('hidden');} else {document.getElementById('designer-empty-state').classList.add('hidden');
     mt.forEach((t,i)=>{const sc=t.status==='paid'?'bg-brand/10 text-brand ring-1 ring-brand/20':'bg-orange-500/10 text-orange-400 ring-1 ring-orange-500/20';
-    tbody.innerHTML+=`<tr class="hover:bg-neutral-800/10"><td class="py-3 text-center text-xs text-neutral-600">${i+1}</td><td class="py-3 px-2 text-xs text-neutral-400">${t.date}</td><td class="py-3 px-2 text-xs font-semibold text-white">${t.title}</td><td class="py-3 px-2 text-xs font-bold text-brand">₹${t.amount}</td><td class="py-3 text-right"><span class="px-2 py-1 text-[10px] uppercase font-bold rounded-full ${sc}">${t.status==='paid'?'Paid':'Pending'}</span></td></tr>`;});}}
+    tbody.innerHTML+=`<tr class="hover:bg-neutral-800/10"><td class="py-3 text-center text-xs text-neutral-600">${i+1}</td><td class="py-3 px-2 text-xs text-neutral-400">${t.date}</td><td class="py-3 px-2 text-xs font-semibold text-white">${t.title}</td><td class="py-3 px-2 text-xs font-bold text-brand">₹${t.amount}</td><td class="py-3 text-right flex items-center justify-end"><span class="px-2 py-1 text-[10px] uppercase font-bold rounded-full ${sc}">${t.status==='paid'?'Paid':'Pending'}</span><button onclick="messageAdmin()" class="ml-2 text-brand hover:text-brand-dark transition-colors" title="Message Admin"><i class="fa-solid fa-comment-dots"></i></button><button onclick="generateInvoice('${t.id}')" class="px-2 py-1 text-[10px] bg-neutral-800 text-neutral-400 hover:text-white rounded-lg transition-colors border border-neutral-700 ml-2"><i class="fa-solid fa-file-invoice"></i></button></td></tr>`;});}}
 
 // ===== PORTFOLIO =====
 async function renderPortfolio(){
@@ -586,8 +865,8 @@ async function renderPortfolio(){
     grid.innerHTML='';
     if(!portfolioItems.length){empty.classList.remove('hidden');} else {empty.classList.add('hidden');
     portfolioItems.forEach(item=>{
-        const imgHtml = item.image_url ? `<img src="${item.image_url}" class="w-full h-48 object-cover rounded-t-xl" alt="${item.title}">` : `<div class="w-full h-48 bg-neutral-800 rounded-t-xl flex items-center justify-center"><i class="fa-solid fa-image text-4xl text-neutral-700"></i></div>`;
-        grid.innerHTML+=`<div class="bg-neutral-900 rounded-xl border border-neutral-800 shadow-xl overflow-hidden hover:border-brand/30 transition-all">
+        const imgHtml = item.image_url ? `<img src="${item.image_url}" class="w-full h-auto object-cover rounded-t-xl" alt="${item.title}">` : `<div class="w-full h-32 bg-neutral-800 rounded-t-xl flex items-center justify-center"><i class="fa-solid fa-image text-4xl text-neutral-700"></i></div>`;
+        grid.innerHTML+=`<div class="break-inside-avoid mb-6 bg-neutral-900 rounded-xl border border-neutral-800 shadow-xl overflow-hidden hover:border-brand/30 transition-all">
             ${imgHtml}
             <div class="p-5">
                 <div class="flex items-center justify-between mb-2"><span class="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-brand/10 text-brand">${item.category||'General'}</span><span class="text-[10px] text-neutral-500">${new Date(item.created_at).toLocaleDateString()}</span></div>
@@ -595,7 +874,7 @@ async function renderPortfolio(){
                 <p class="text-xs text-neutral-400 mb-3">${item.description||''}</p>
                 <div class="flex items-center gap-2"><div class="w-6 h-6 rounded-full bg-blue-500/10 flex items-center justify-center"><i class="fa-solid fa-palette text-[8px] text-blue-400"></i></div><span class="text-xs text-neutral-300 font-medium">${item.designer_name}</span></div>
             </div>
-            ${currentUser&&currentUser.role==='admin'?`<div class="px-5 pb-4"><button onclick="deletePortfolio(${item.id})" class="w-full py-2 bg-red-500/10 text-red-400 hover:bg-red-500 hover:text-white text-xs font-bold rounded-lg transition-all"><i class="fa-solid fa-trash mr-1"></i>Delete</button></div>`:''}
+            ${currentUser&&currentUser.role==='admin'?`<div class="px-5 pb-4"><button onclick="deletePortfolio('${item.id}')" class="w-full py-2 bg-red-500/10 text-red-400 hover:bg-red-500 hover:text-white text-xs font-bold rounded-lg transition-all"><i class="fa-solid fa-trash mr-1"></i>Delete</button></div>`:''}
         </div>`;
     });}
 }
@@ -603,26 +882,52 @@ async function renderPortfolio(){
 async function handleAddPortfolio(e){
     e.preventDefault(); const title=document.getElementById('pf-title').value, designer=document.getElementById('pf-designer').value;
     const category=document.getElementById('pf-category').value, desc=document.getElementById('pf-desc').value, fileInput=document.getElementById('pf-image');
+    
+    // Validate currentUser and ensure ID is string
+    if(!currentUser || !currentUser.id) { showNotification('Session error. Please log in again.', 'error'); return; }
+    const userId = String(currentUser.id);
+
     let imageUrl = null;
+    
+    const insertData = async (url) => {
+        const {error}=await db.from('portfolio').insert([{
+            title,
+            description:desc,
+            designer_name:designer,
+            category,
+            image_url:url,
+            created_by:userId
+        }]);
+        if(error){showNotification('Error: '+error.message,'error');return;}
+        document.getElementById('portfolio-form-wrap').classList.add('hidden'); e.target.reset(); renderPortfolio(); showNotification('Portfolio item added!');
+    };
+
     if(fileInput.files.length>0){
-        const file=fileInput.files[0], ext=file.name.split('.').pop(), fileName=`${Date.now()}_${Math.random().toString(36).substr(2,6)}.${ext}`;
-        const {data,error}=await db.storage.from('portfolio').upload(fileName,file,{cacheControl:'3600',upsert:false});
-        if(error){
-            if(error.message.includes('Bucket not found')) {
-                showNotification('Storage bucket "portfolio" not found. Please create a public bucket named "portfolio" in your Supabase dashboard.', 'error');
-            } else {
-                showNotification('Image upload failed: '+error.message,'error');
-            }
+        const file=fileInput.files[0];
+        if (file.size > 2 * 1024 * 1024) {
+            showNotification('Image too large. Please use a file under 2MB.', 'error');
             return;
         }
-        const {data:urlData}=db.storage.from('portfolio').getPublicUrl(fileName); imageUrl=urlData.publicUrl;
+        const reader = new FileReader();
+        reader.onload = async (re) => {
+            await insertData(re.target.result);
+        };
+        reader.readAsDataURL(file);
+    } else {
+        await insertData(null);
     }
-    const {error}=await db.from('portfolio').insert([{title,description:desc,designer_name:designer,category,image_url:imageUrl,created_by:currentUser.id}]);
-    if(error){showNotification('Error: '+error.message,'error');return;}
-    document.getElementById('portfolio-form-wrap').classList.add('hidden'); e.target.reset(); renderPortfolio(); showNotification('Portfolio item added!');
 }
 
-async function deletePortfolio(id){ const {error}=await db.from('portfolio').delete().eq('id',id); if(error){showNotification('Error: '+error.message,'error');return;} renderPortfolio(); showNotification('Deleted.'); }
+async function deletePortfolio(id) {
+    if (!confirm('Are you sure you want to delete this portfolio item?')) return;
+    const { error } = await db.from('portfolio').delete().eq('id', String(id));
+    if (error) {
+        showNotification('Error deleting item: ' + error.message, 'error');
+    } else {
+        showNotification('Portfolio item removed.');
+        await renderPortfolio();
+    }
+}
 
 // ===== RESOURCES =====
 let currentResourceFilter = 'all';
@@ -633,14 +938,18 @@ async function renderResources(){
     const icons={PSD:'fa-file-image text-blue-400',AI:'fa-bezier-curve text-orange-400',PNG:'fa-image text-green-400',JPG:'fa-image text-yellow-400',Font:'fa-font text-purple-400',SVG:'fa-code text-pink-400',Template:'fa-file-lines text-cyan-400',Other:'fa-file text-neutral-400'};
     filtered.forEach(r=>{
         const icon=icons[r.category]||icons.Other, size=r.file_size?(r.file_size>1048576?(r.file_size/1048576).toFixed(1)+' MB':(r.file_size/1024).toFixed(0)+' KB'):'—';
-        grid.innerHTML+=`<div class="bg-neutral-900 p-5 rounded-xl border border-neutral-800 shadow-xl hover:border-brand/30 transition-all">
-            <div class="flex items-start justify-between mb-3"><div class="p-3 bg-neutral-800 rounded-xl"><i class="fa-solid ${icon} text-xl"></i></div><span class="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-neutral-800 text-neutral-400">${r.category}</span></div>
-            <h4 class="text-sm font-bold text-white mb-1">${r.title}</h4>
-            <p class="text-xs text-neutral-500 mb-3">${r.description||''}</p>
-            <div class="flex items-center justify-between text-[10px] text-neutral-500 mb-3"><span>${r.file_name}</span><span>${size}</span></div>
-            <div class="flex items-center justify-between"><span class="text-[10px] text-neutral-600"><i class="fa-solid fa-download mr-1"></i>${r.download_count||0} downloads</span>
-            <button onclick="downloadResource(${r.id},'${r.file_url}','${r.file_name}')" class="px-3 py-1.5 bg-brand/10 text-brand hover:bg-brand hover:text-white text-xs font-bold rounded-lg transition-all"><i class="fa-solid fa-download mr-1"></i>Download</button></div>
-            ${currentUser&&currentUser.role==='admin'?`<button onclick="deleteResource(${r.id},'${r.file_url}')" class="w-full mt-3 py-1.5 bg-red-500/10 text-red-400 hover:bg-red-500 hover:text-white text-[10px] font-bold rounded-lg transition-all"><i class="fa-solid fa-trash mr-1"></i>Delete</button>`:''}
+        const imgHtml = r.image_url ? `<img src="${r.image_url}" class="w-full h-auto object-cover rounded-t-xl" alt="${r.title}">` : '';
+        grid.innerHTML+=`<div class="break-inside-avoid mb-6 bg-neutral-900 rounded-xl border border-neutral-800 shadow-xl overflow-hidden hover:border-brand/30 transition-all">
+            ${imgHtml}
+            <div class="p-5">
+                <div class="flex items-start justify-between mb-3"><div class="p-3 bg-neutral-800 rounded-xl"><i class="fa-solid ${icon} text-xl"></i></div><span class="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-neutral-800 text-neutral-400">${r.category}</span></div>
+                <h4 class="text-sm font-bold text-white mb-1">${r.title}</h4>
+                <p class="text-xs text-neutral-500 mb-3">${r.description||''}</p>
+                <div class="flex items-center justify-between text-[10px] text-neutral-500 mb-3"><span>${r.file_name}</span><span>${size}</span></div>
+                <div class="flex items-center justify-between"><span class="text-[10px] text-neutral-600"><i class="fa-solid fa-download mr-1"></i>${r.download_count||0} downloads</span>
+                <button onclick="downloadResource('${r.id}','${r.file_url}','${r.file_name}')" class="px-3 py-1.5 bg-brand/10 text-brand hover:bg-brand hover:text-white text-xs font-bold rounded-lg transition-all"><i class="fa-solid fa-download mr-1"></i>Download</button></div>
+                ${currentUser&&currentUser.role==='admin'?`<button onclick="deleteResource('${r.id}','${r.file_url}')" class="w-full mt-3 py-1.5 bg-red-500/10 text-red-400 hover:bg-red-500 hover:text-white text-[10px] font-bold rounded-lg transition-all"><i class="fa-solid fa-trash mr-1"></i>Delete</button>`:''}
+            </div>
         </div>`;
     });}
 }
@@ -656,14 +965,35 @@ async function downloadResource(id,url,name){
     const a=document.createElement('a'); a.href=url; a.download=name; a.target='_blank'; document.body.appendChild(a); a.click(); a.remove();
     renderResources(); showNotification('Download started!');
 }
-async function deleteResource(id,url){
-    try{const path=url.split('/resources/')[1]; if(path) await db.storage.from('resources').remove([path]);}catch(e){}
-    const {error}=await db.from('resources').delete().eq('id',id); if(error){showNotification('Error: '+error.message,'error');return;} renderResources(); showNotification('Deleted.');
+async function deleteResource(id, url) {
+    if (!confirm('Are you sure you want to delete this resource?')) return;
+    
+    // 1. Try to delete from storage first
+    try {
+        if (url && url.includes('/resources/')) {
+            const path = url.split('/resources/')[1];
+            if (path) await db.storage.from('resources').remove([path]);
+        }
+    } catch (e) {
+        console.error('Storage deletion error:', e);
+    }
+
+    // 2. Delete from database
+    const { error } = await db.from('resources').delete().eq('id', String(id));
+    
+    if (error) {
+        showNotification('Error deleting from database: ' + error.message, 'error');
+        console.error('DB Deletion Error:', error);
+    } else {
+        showNotification('Resource deleted successfully.');
+        await renderResources(); // Refresh the list
+    }
 }
 async function handleUploadResource(e){
     e.preventDefault(); const title=document.getElementById('res-title').value, category=document.getElementById('res-category').value;
-    const desc=document.getElementById('res-desc').value, fileInput=document.getElementById('res-file');
+    const desc=document.getElementById('res-desc').value, fileInput=document.getElementById('res-file'), imgInput=document.getElementById('res-image');
     if(!fileInput.files.length){showNotification('Please select a file.','error');return;}
+    
     const file=fileInput.files[0], ext=file.name.split('.').pop(), fileName=`${Date.now()}_${Math.random().toString(36).substr(2,6)}.${ext}`;
     const {data,error}=await db.storage.from('resources').upload(fileName,file,{cacheControl:'3600',upsert:false});
     if(error){
@@ -675,7 +1005,23 @@ async function handleUploadResource(e){
         return;
     }
     const {data:urlData}=db.storage.from('resources').getPublicUrl(fileName);
-    const {error:dbErr}=await db.from('resources').insert([{title,description:desc,file_url:urlData.publicUrl,file_name:file.name,file_type:ext,category,file_size:file.size,uploaded_by:currentUser.id}]);
+    
+    let imageUrl = null;
+    if (imgInput.files.length > 0) {
+        const imgFile = imgInput.files[0];
+        if (imgFile.size < 2 * 1024 * 1024) {
+            imageUrl = await new Promise(resolve => {
+                const reader = new FileReader();
+                reader.onload = re => resolve(re.target.result);
+                reader.readAsDataURL(imgFile);
+            });
+        }
+    }
+
+    const {error:dbErr}=await db.from('resources').insert([{
+        title,category,description:desc,file_url:urlData.publicUrl,file_name:file.name,
+        file_type:ext,file_size:file.size,uploaded_by:currentUser.id,image_url:imageUrl
+    }]);
     if(dbErr){showNotification('DB Error: '+dbErr.message,'error');return;}
     document.getElementById('resource-form-wrap').classList.add('hidden'); e.target.reset(); renderResources(); showNotification('Resource uploaded!');
 }
@@ -697,11 +1043,40 @@ window.onload = async function(){
     if(storedUser){
         try {
             currentUser = JSON.parse(storedUser);
-            users = await loadUsers();
-            tasks = await loadTasks();
+            // Fix for numeric IDs in localStorage
+            if (currentUser && currentUser.id && !isNaN(currentUser.id)) {
+                localStorage.removeItem('graphi_user');
+                currentUser = null;
+                showScreen('auth-screen');
+                return;
+            }
+            // Load ALL data on startup
+            const [u, t, p, r] = await Promise.all([
+                loadUsers(),
+                loadTasks(),
+                loadPortfolio(),
+                loadResources()
+            ]);
+            
+            // Validate that current user still exists in the database
+            const userExists = u && u.find(user => user.id === currentUser.id);
+            if (!userExists) {
+                console.warn('Session user no longer exists in DB. Logging out.');
+                localStorage.removeItem('graphi_user');
+                currentUser = null;
+                showScreen('auth-screen');
+                return;
+            }
+
+            users = u;
+            tasks = t;
+            portfolioItems = p;
+            resourcesList = r;
+
             enterDashboard();
             return;
         } catch(e) {
+            console.error('Boot error:', e);
             localStorage.removeItem('graphi_user');
         }
     }
