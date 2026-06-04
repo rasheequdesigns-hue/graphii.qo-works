@@ -1,0 +1,715 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>graphi.qo works - Workspace Portal</title>
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <script>
+        tailwind.config = {
+            theme: { extend: {
+                fontFamily: { sans: ['Inter', 'sans-serif'] },
+                colors: { brand: { light: '#80d23c', DEFAULT: '#65B32E', dark: '#529324', glow: 'rgba(101,179,46,0.15)' } },
+                screens: { 'xs': '480px' }
+            }}
+        }
+    </script>
+    <style>
+        body { font-family: 'Inter', sans-serif; background-color: #0a0a0a; }
+        ::-webkit-scrollbar { width: 6px; height: 6px; }
+        ::-webkit-scrollbar-track { background: #121212; }
+        ::-webkit-scrollbar-thumb { background: #2a2a2a; border-radius: 10px; }
+        ::-webkit-scrollbar-thumb:hover { background: #65B32E; }
+        .page-tab { cursor: pointer; padding: 8px 16px; font-size: 13px; font-weight: 600; border-radius: 12px; transition: all 0.2s; }
+        .page-tab.active { background: rgba(101,179,46,0.1); color: #65B32E; border: 1px solid rgba(101,179,46,0.3); }
+        .page-tab:not(.active) { background: #1a1a1a; color: #737373; border: 1px solid #2a2a2a; }
+        .page-tab:not(.active):hover { color: #fff; }
+        .no-scrollbar::-webkit-scrollbar { display: none; }
+        .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+    </style>
+</head>
+<body class="text-neutral-200 min-h-screen flex flex-col justify-between selection:bg-brand selection:text-white">
+<script>
+    const SUPABASE_URL = 'https://awktehzoxmdbrdeunkqr.supabase.co';
+    const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImF3a3RlaHpveG1kYnJkZXVua3FyIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODA1MDQxODMsImV4cCI6MjA5NjA4MDE4M30.lX8HtwvwIz4xEJUVH5CAgVxTYL2Le44PzbtZQ_1epDI';
+    const db = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+    let users = [], tasks = [], portfolioItems = [], resourcesList = [], currentUser = null, currentLogo = null;
+
+    async function loadLogo() {
+        const {data, error} = await db.from('settings').select('value').eq('key', 'logo_url').single();
+        if (data && data.value) {
+            currentLogo = data.value;
+            updateLogoUI();
+        } else {
+            currentLogo = null;
+            updateLogoUI();
+        }
+    }
+
+    function updateLogoUI() {
+        const logoContainers = document.querySelectorAll('.dynamic-logo-container');
+        logoContainers.forEach(container => {
+            if (currentLogo) {
+                container.innerHTML = `<img src="${currentLogo}" class="w-full h-full object-contain" alt="Logo">`;
+            } else {
+                container.innerHTML = `<div class="bg-brand w-full h-full rounded-full flex items-center justify-center shadow-lg shadow-brand/25"><span class="text-white font-extrabold text-xs sm:text-sm">G</span></div>`;
+            }
+        });
+    }
+
+    function showNotification(message, type = 'success') {
+        const toast = document.getElementById('toast'), toastMsg = document.getElementById('toast-msg'), toastIcon = document.getElementById('toast-icon');
+        toastMsg.innerText = message;
+        toast.className = type === 'success'
+            ? "fixed bottom-5 right-5 flex items-center bg-neutral-900 border-l-4 border-brand p-4 rounded-xl shadow-2xl transition-all duration-300 translate-y-0 opacity-100 z-50"
+            : "fixed bottom-5 right-5 flex items-center bg-neutral-900 border-l-4 border-red-500 p-4 rounded-xl shadow-2xl transition-all duration-300 translate-y-0 opacity-100 z-50";
+        toastIcon.className = type === 'success' ? "fa-solid fa-circle-check text-brand mr-3 text-lg" : "fa-solid fa-triangle-exclamation text-red-500 mr-3 text-lg";
+        setTimeout(() => { toast.className = "fixed bottom-5 right-5 flex items-center bg-neutral-900 p-4 rounded-xl shadow-2xl transition-all duration-300 translate-y-10 opacity-0 pointer-events-none z-50"; }, 3500);
+    }
+
+    function showScreen(id) { ['auth-screen','signup-screen','main-screen'].forEach(s => document.getElementById(s).classList.add('hidden')); document.getElementById(id).classList.remove('hidden'); }
+    function showPage(page) { ['page-dashboard','page-portfolio','page-resources','page-settings'].forEach(p => document.getElementById(p).classList.add('hidden')); document.getElementById('page-'+page).classList.remove('hidden'); document.querySelectorAll('.page-tab').forEach(t => t.classList.remove('active')); document.getElementById('tab-'+page).classList.add('active'); }
+    
+    function checkPaymentReminders() {
+        if (!currentUser) return;
+        const today = new Date().getDate();
+        const banner = document.getElementById('payment-reminder-banner');
+        const text = document.getElementById('reminder-text');
+
+        if (today >= 8 && today <= 15) {
+            banner.classList.remove('hidden');
+            if (currentUser.role === 'admin') {
+                text.innerText = "Attention Admin: It's time to clear pending payments for designers.";
+            } else {
+                text.innerText = "Notice: Monthly payment clearance is scheduled between the 10th and 15th.";
+            }
+        } else {
+            banner.classList.add('hidden');
+        }
+    }
+
+    function togglePassword(inputId, btn) { const i = document.getElementById(inputId), ic = btn.querySelector('i'); if(i.type==='password'){i.type='text';ic.classList.replace('fa-eye','fa-eye-slash');}else{i.type='password';ic.classList.replace('fa-eye-slash','fa-eye');} }
+</script>
+
+<div id="toast" class="fixed bottom-5 right-5 flex items-center bg-neutral-900 p-4 rounded-xl shadow-2xl transition-all duration-300 translate-y-10 opacity-0 pointer-events-none z-50">
+    <i id="toast-icon" class="fa-solid fa-circle-check text-brand mr-3 text-lg"></i>
+    <span id="toast-msg" class="text-sm font-medium text-white">Action successful!</span>
+</div>
+
+<!-- LOGIN SCREEN -->
+<div id="auth-screen" class="min-h-screen flex items-center justify-center p-4">
+    <div class="bg-neutral-900/60 backdrop-blur-md p-6 xs:p-8 sm:p-10 rounded-3xl w-full max-w-lg border border-neutral-800 shadow-2xl relative overflow-hidden">
+        <div class="absolute -top-10 -right-10 w-32 h-32 bg-brand/10 rounded-full blur-2xl"></div>
+        <div class="text-center mb-8">
+            <div class="inline-flex items-center justify-center p-4 rounded-full mb-4 ring-2 ring-brand/30 w-24 h-24 mx-auto overflow-hidden dynamic-logo-container">
+                <!-- Dynamic Logo -->
+            </div>
+            <h1 class="text-2xl sm:text-3xl font-extrabold text-white tracking-tight">graphi.qo works</h1>
+            <p class="text-neutral-400 mt-2 text-sm">Sign in to your workspace account</p>
+        </div>
+        <form id="login-form" onsubmit="handleLoginForm(event)" class="space-y-5">
+            <div><label class="block text-xs font-bold text-neutral-400 uppercase tracking-wider mb-2">Username</label>
+                <input id="login-username" type="text" placeholder="Enter your username" required class="w-full bg-neutral-950 border border-neutral-800 rounded-xl px-4 py-3 text-sm text-white placeholder-neutral-600 focus:outline-none focus:border-brand transition-colors"></div>
+            <div><label class="block text-xs font-bold text-neutral-400 uppercase tracking-wider mb-2">Password</label>
+                <div class="relative"><input id="login-password" type="password" placeholder="Enter your password" required class="w-full bg-neutral-950 border border-neutral-800 rounded-xl px-4 py-3 text-sm text-white placeholder-neutral-600 focus:outline-none focus:border-brand transition-colors pr-10">
+                <button type="button" onclick="togglePassword('login-password',this)" class="absolute right-3 top-1/2 -translate-y-1/2 text-neutral-500 hover:text-neutral-300"><i class="fa-solid fa-eye text-sm"></i></button></div></div>
+            <button type="submit" id="login-btn" class="w-full py-3.5 bg-brand hover:bg-brand-dark text-white font-extrabold text-sm rounded-xl transition-all shadow-lg shadow-brand/20 flex items-center justify-center gap-2"><i class="fa-solid fa-right-to-bracket"></i><span>Sign In</span></button>
+            <p id="login-error" class="hidden text-red-400 text-xs text-center font-medium"></p>
+        </form>
+        <div class="mt-8 pt-6 border-t border-neutral-800 text-center"><a href="https://www.instagram.com/graphi.qo/" target="_blank" class="inline-flex items-center text-xs text-neutral-400 hover:text-brand transition-colors"><i class="fa-brands fa-instagram text-lg mr-2"></i>Follow graphi.qo on Instagram</a></div>
+    </div>
+</div>
+
+<!-- SIGNUP SCREEN -->
+<div id="signup-screen" class="hidden min-h-screen flex items-center justify-center p-4">
+    <div class="bg-neutral-900/60 backdrop-blur-md p-6 xs:p-8 sm:p-10 rounded-3xl w-full max-w-lg border border-neutral-800 shadow-2xl relative overflow-hidden">
+        <div class="absolute -top-10 -right-10 w-32 h-32 bg-blue-500/10 rounded-full blur-2xl"></div>
+        <div class="text-center mb-8">
+            <div class="inline-flex items-center justify-center bg-blue-500/10 p-4 rounded-full mb-4 ring-2 ring-blue-500/30"><i class="fa-solid fa-user-plus text-blue-400 text-2xl"></i></div>
+            <h1 class="text-xl sm:text-2xl font-extrabold text-white tracking-tight">Create Your Account</h1>
+            <p class="text-neutral-400 mt-2 text-sm">You've been invited to join <span class="text-brand font-bold">graphi.qo works</span></p>
+        </div>
+        <form id="signup-form" onsubmit="handleSignupForm(event)" class="space-y-5">
+            <div><label class="block text-xs font-bold text-neutral-400 uppercase tracking-wider mb-2">Your Full Name</label><input id="signup-name" type="text" required class="w-full bg-neutral-950 border border-neutral-800 rounded-xl px-4 py-3 text-sm text-white placeholder-neutral-600 focus:outline-none focus:border-brand transition-colors"></div>
+            <div><label class="block text-xs font-bold text-neutral-400 uppercase tracking-wider mb-2">Choose Username</label><input id="signup-username" type="text" required minlength="3" class="w-full bg-neutral-950 border border-neutral-800 rounded-xl px-4 py-3 text-sm text-white placeholder-neutral-600 focus:outline-none focus:border-brand transition-colors"></div>
+            <div><label class="block text-xs font-bold text-neutral-400 uppercase tracking-wider mb-2">Create Password</label><div class="relative"><input id="signup-password" type="password" required minlength="6" class="w-full bg-neutral-950 border border-neutral-800 rounded-xl px-4 py-3 text-sm text-white placeholder-neutral-600 focus:outline-none focus:border-brand transition-colors pr-10"><button type="button" onclick="togglePassword('signup-password',this)" class="absolute right-3 top-1/2 -translate-y-1/2 text-neutral-500 hover:text-neutral-300"><i class="fa-solid fa-eye text-sm"></i></button></div></div>
+            <div><label class="block text-xs font-bold text-neutral-400 uppercase tracking-wider mb-2">Confirm Password</label><input id="signup-confirm" type="password" required minlength="6" class="w-full bg-neutral-950 border border-neutral-800 rounded-xl px-4 py-3 text-sm text-white placeholder-neutral-600 focus:outline-none focus:border-brand transition-colors"></div>
+            <button type="submit" id="signup-btn" class="w-full py-3.5 bg-blue-600 hover:bg-blue-700 text-white font-extrabold text-sm rounded-xl transition-all shadow-lg flex items-center justify-center gap-2"><i class="fa-solid fa-user-check"></i><span>Create Account & Sign In</span></button>
+            <p id="signup-error" class="hidden text-red-400 text-xs text-center font-medium"></p>
+        </form>
+    </div>
+</div>
+
+<!-- MAIN DASHBOARD -->
+<div id="main-screen" class="hidden min-h-screen flex flex-col justify-between">
+    <!-- NAV -->
+    <nav class="bg-neutral-950/80 backdrop-blur-md border-b border-neutral-900 sticky top-0 z-40">
+        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+            <div class="flex items-center justify-between h-16 gap-4">
+                <div class="flex items-center space-x-2 sm:space-x-3 cursor-pointer shrink-0" onclick="showPage('dashboard')">
+                    <div class="w-8 h-8 sm:w-9 sm:h-9 overflow-hidden dynamic-logo-container">
+                        <!-- Dynamic Logo -->
+                    </div>
+                    <div class="hidden xs:block">
+                        <span class="font-extrabold text-sm sm:text-base text-white tracking-tight">graphi.qo</span>
+                        <span class="text-neutral-500 font-medium text-[10px] sm:text-xs block -mt-1">workspace</span>
+                    </div>
+                </div>
+                
+                <!-- Scrollable Tabs -->
+                <div class="flex items-center gap-2 overflow-x-auto no-scrollbar py-1 flex-1 sm:flex-none justify-start sm:justify-center">
+                    <div class="page-tab active whitespace-nowrap" id="tab-dashboard" onclick="showPage('dashboard')"><i class="fa-solid fa-gauge-high mr-1"></i>Dashboard</div>
+                    <div class="page-tab whitespace-nowrap" id="tab-portfolio" onclick="showPage('portfolio')"><i class="fa-solid fa-images mr-1"></i>Portfolio</div>
+                    <div class="page-tab whitespace-nowrap" id="tab-resources" onclick="showPage('resources')"><i class="fa-solid fa-folder-open mr-1"></i>Resources</div>
+                    <div class="page-tab whitespace-nowrap" id="tab-settings" onclick="showPage('settings')"><i class="fa-solid fa-gear mr-1"></i>Settings</div>
+                </div>
+
+                <div class="flex items-center space-x-2 sm:space-x-3 shrink-0">
+                    <div class="text-right hidden md:block">
+                        <p id="nav-user-name" class="text-xs sm:text-sm font-bold text-white"></p>
+                        <p id="nav-user-role" class="text-[10px] sm:text-xs text-brand font-semibold capitalize"></p>
+                    </div>
+                    <button onclick="handleLogout()" class="p-2 sm:px-3 sm:py-2 bg-neutral-900 hover:bg-neutral-800 text-neutral-300 hover:text-white rounded-xl transition-all border border-neutral-800 flex items-center text-sm">
+                        <i class="fa-solid fa-right-from-bracket"></i>
+                    </button>
+                </div>
+            </div>
+        </div>
+    </nav>
+
+    <!-- Payment Reminder Banner -->
+    <div id="payment-reminder-banner" class="hidden bg-orange-500/10 border-b border-orange-500/20 py-3 px-4 sm:px-6 lg:px-8">
+        <div class="max-w-7xl mx-auto flex items-center justify-between gap-4">
+            <div class="flex items-center gap-3">
+                <div class="w-8 h-8 rounded-lg bg-orange-500 flex items-center justify-center shrink-0 shadow-lg shadow-orange-500/20 animate-pulse">
+                    <i class="fa-solid fa-bell text-white text-sm"></i>
+                </div>
+                <div>
+                    <p id="reminder-text" class="text-xs sm:text-sm font-bold text-orange-400"></p>
+                    <p class="text-[10px] text-orange-500/70 font-medium">Payment window: 10th - 15th of every month</p>
+                </div>
+            </div>
+            <button onclick="this.parentElement.parentElement.remove()" class="text-orange-500/50 hover:text-orange-500 transition-colors">
+                <i class="fa-solid fa-xmark"></i>
+            </button>
+        </div>
+    </div>
+
+    <main class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 flex-grow w-full">
+        <div class="mb-6"><h1 id="welcome-title" class="text-xl sm:text-2xl font-extrabold text-white tracking-tight"></h1><p id="welcome-sub" class="text-neutral-400 mt-1 text-xs sm:text-sm"></p></div>
+
+        <!-- ===== PAGE: DASHBOARD ===== -->
+        <div id="page-dashboard">
+            <!-- ADMIN -->
+            <div id="admin-dashboard" class="hidden space-y-6 sm:space-y-8">
+                <div class="flex gap-2 border-b border-neutral-800 pb-3 overflow-x-auto no-scrollbar">
+                    <button onclick="switchAdminTab('works')" id="atab-works" class="whitespace-nowrap px-4 py-2 text-xs sm:text-sm font-bold rounded-xl transition-all bg-brand/10 text-brand border border-brand/30"><i class="fa-solid fa-briefcase mr-1.5"></i>Works & Payouts</button>
+                    <button onclick="switchAdminTab('users')" id="atab-users" class="whitespace-nowrap px-4 py-2 text-xs sm:text-sm font-bold rounded-xl transition-all bg-neutral-800 text-neutral-400 border border-neutral-700 hover:text-white"><i class="fa-solid fa-users-gear mr-1.5"></i>Manage Users</button>
+                    <button onclick="switchAdminTab('settings')" id="atab-settings" class="whitespace-nowrap px-4 py-2 text-xs sm:text-sm font-bold rounded-xl transition-all bg-neutral-800 text-neutral-400 border border-neutral-700 hover:text-white"><i class="fa-solid fa-palette mr-1.5"></i>Branding</button>
+                </div>
+                <div id="admin-works-panel" class="space-y-8">
+                    <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                        <div class="bg-neutral-900 p-5 rounded-2xl border border-neutral-800 shadow-xl flex items-center gap-4"><div class="p-3 bg-neutral-800 rounded-xl text-neutral-300"><i class="fa-solid fa-briefcase text-xl"></i></div><div><p class="text-xs font-semibold text-neutral-500 uppercase tracking-wider">Total Works</p><h4 id="admin-stat-total" class="text-2xl font-black text-white mt-1">0</h4></div></div>
+                        <div class="bg-neutral-900 p-5 rounded-2xl border border-neutral-800 shadow-xl flex items-center gap-4"><div class="p-3 bg-orange-500/10 rounded-xl text-orange-500"><i class="fa-solid fa-clock text-xl"></i></div><div><p class="text-xs font-semibold text-neutral-500 uppercase tracking-wider">Pending</p><h4 id="admin-stat-pending" class="text-2xl font-black text-orange-500 mt-1">₹0</h4></div></div>
+                        <div class="bg-neutral-900 p-5 rounded-2xl border border-brand/20 shadow-xl flex items-center gap-4"><div class="p-3 bg-brand/10 rounded-xl text-brand"><i class="fa-solid fa-circle-check text-xl"></i></div><div><p class="text-xs font-semibold text-neutral-500 uppercase tracking-wider">Paid Out</p><h4 id="admin-stat-paid" class="text-2xl font-black text-brand mt-1">₹0</h4></div></div>
+                    </div>
+                    <div class="grid grid-cols-1 lg:grid-cols-3 gap-8">
+                        <div class="bg-neutral-900 p-6 rounded-2xl border border-neutral-800 shadow-xl lg:col-span-1 h-fit">
+                            <h3 class="text-lg font-bold text-white mb-5 flex items-center gap-2"><i class="fa-solid fa-plus-circle text-brand"></i>Record Completed Work</h3>
+                            <form id="add-task-form" onsubmit="handleAddTask(event)" class="space-y-4">
+                                <div><label class="block text-xs font-bold text-neutral-400 uppercase tracking-wider mb-2">Project Name</label><input id="new-task-title" type="text" required class="w-full bg-neutral-950 border border-neutral-800 rounded-xl px-4 py-3 text-sm text-white placeholder-neutral-600 focus:outline-none focus:border-brand transition-colors"></div>
+                                <div><label class="block text-xs font-bold text-neutral-400 uppercase tracking-wider mb-2">Assign Designer</label><select id="new-task-designer" required class="w-full bg-neutral-950 border border-neutral-800 rounded-xl px-4 py-3 text-sm text-white focus:outline-none focus:border-brand transition-colors"><option value="" disabled selected>Select Designer...</option></select></div>
+                                <div><label class="block text-xs font-bold text-neutral-400 uppercase tracking-wider mb-2">Payout (₹)</label><input id="new-task-amount" type="number" min="0" required class="w-full bg-neutral-950 border border-neutral-800 rounded-xl px-4 py-3 text-sm text-white placeholder-neutral-600 focus:outline-none focus:border-brand transition-colors"></div>
+                                <button type="submit" class="w-full py-3 bg-brand hover:bg-brand-dark text-white font-bold text-sm rounded-xl transition-all shadow-lg shadow-brand/20 flex items-center justify-center gap-2"><i class="fa-solid fa-save"></i>Save Project</button>
+                            </form>
+                        </div>
+                        <div class="bg-neutral-900 p-6 rounded-2xl border border-neutral-800 shadow-xl lg:col-span-2">
+                            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-5">
+                                <h3 class="text-lg font-bold text-white flex items-center gap-2"><i class="fa-solid fa-table-list text-brand"></i>All Works</h3>
+                                <div class="relative w-full sm:max-w-xs"><span class="absolute inset-y-0 left-0 pl-3 flex items-center text-neutral-600"><i class="fa-solid fa-search text-xs"></i></span><input id="search-bar" type="text" oninput="renderAdminTasks()" placeholder="Search..." class="w-full bg-neutral-950 border border-neutral-800 rounded-xl pl-9 pr-4 py-2 text-xs text-white placeholder-neutral-600 focus:outline-none focus:border-brand transition-colors"></div>
+                            </div>
+                            <div class="overflow-x-auto -mx-4 sm:mx-0 px-4 sm:px-0"><table class="w-full text-left border-collapse min-w-[650px]"><thead><tr class="border-b border-neutral-800 text-xs font-bold text-neutral-500 uppercase tracking-wider"><th class="pb-3 text-center w-10">#</th><th class="pb-3 px-2">Date</th><th class="pb-3 px-2">Project</th><th class="pb-3 px-2">Designer</th><th class="pb-3 px-2">Payout</th><th class="pb-3 px-2 text-center">Status</th><th class="pb-3 text-right">Action</th></tr></thead><tbody id="admin-task-tbody" class="text-sm divide-y divide-neutral-800/40"></tbody></table>
+                            <div id="admin-empty-state" class="hidden py-10 text-center text-neutral-600"><i class="fa-solid fa-folder-open text-2xl mb-2 block"></i><p class="text-sm">No works found.</p></div></div>
+                        </div>
+                    </div>
+                </div>
+                <div id="admin-users-panel" class="hidden space-y-8">
+                    <div class="bg-neutral-900 p-4 sm:p-6 rounded-2xl border border-neutral-800 shadow-xl">
+                        <h3 class="text-lg font-bold text-white mb-5 flex items-center gap-2"><i class="fa-solid fa-user-plus text-blue-400"></i>Invite New User</h3>
+                        <form onsubmit="handleCreateInvite(event)" class="flex flex-col sm:flex-row gap-3">
+                            <select id="invite-role" required class="bg-neutral-950 border border-neutral-800 rounded-xl px-4 py-3 text-sm text-white focus:outline-none focus:border-brand transition-colors w-full sm:w-48"><option value="" disabled selected>Select Role...</option><option value="designer">Designer</option><option value="admin">Admin</option></select>
+                            <button type="submit" class="w-full sm:w-auto px-6 py-3 bg-blue-600 hover:bg-blue-700 text-white font-bold text-sm rounded-xl transition-all flex items-center justify-center gap-2"><i class="fa-solid fa-link"></i>Generate Invite Link</button>
+                        </form>
+                        <div id="invite-link-box" class="hidden mt-5 p-4 bg-neutral-950 border border-blue-500/30 rounded-xl">
+                            <p class="text-xs font-bold text-blue-400 uppercase tracking-wider mb-2">Invite Link:</p>
+                            <div class="flex flex-col sm:flex-row items-center gap-2">
+                                <input id="invite-link-input" type="text" readonly class="w-full bg-neutral-900 border border-neutral-800 rounded-lg px-3 py-2 text-[10px] sm:text-xs text-white font-mono focus:outline-none">
+                                <button onclick="copyInviteLink()" class="w-full sm:w-auto px-4 py-2 bg-brand hover:bg-brand-dark text-white text-xs font-bold rounded-lg transition-all flex items-center justify-center gap-1.5"><i class="fa-solid fa-copy"></i>Copy</button>
+                            </div>
+                        </div>
+                    </div>
+                    <div id="pending-invites-section" class="hidden bg-neutral-900 p-4 sm:p-6 rounded-2xl border border-neutral-800 shadow-xl"><h3 class="text-lg font-bold text-white mb-4 flex items-center gap-2"><i class="fa-solid fa-hourglass-half text-orange-400"></i>Pending Invites</h3><div id="pending-invites-list" class="space-y-3"></div></div>
+                    <div class="bg-neutral-900 p-4 sm:p-6 rounded-2xl border border-neutral-800 shadow-xl">
+                        <h3 class="text-lg font-bold text-white mb-5 flex items-center gap-2"><i class="fa-solid fa-users text-brand"></i>All Users</h3>
+                        <div class="overflow-x-auto -mx-4 sm:mx-0 px-4 sm:px-0"><table class="w-full text-left border-collapse min-w-[600px]"><thead><tr class="border-b border-neutral-800 text-xs font-bold text-neutral-500 uppercase tracking-wider"><th class="pb-3 text-center w-10">#</th><th class="pb-3 px-2">Name</th><th class="pb-3 px-2">Username</th><th class="pb-3 px-2">Password</th><th class="pb-3 px-2 text-center">Role</th><th class="pb-3 text-right">Created</th></tr></thead><tbody id="admin-users-tbody" class="text-sm divide-y divide-neutral-800/40"></tbody></table></div>
+                    </div>
+                </div>
+                <div id="admin-settings-panel" class="hidden space-y-8">
+                    <div class="bg-neutral-900 p-4 sm:p-6 rounded-2xl border border-neutral-800 shadow-xl">
+                        <h3 class="text-lg font-bold text-white mb-5 flex items-center gap-2"><i class="fa-solid fa-palette text-brand"></i>Website Branding</h3>
+                        <div class="grid grid-cols-1 md:grid-cols-2 gap-8">
+                            <div class="space-y-4">
+                                <div>
+                                    <label class="block text-xs font-bold text-neutral-400 uppercase tracking-wider mb-2">Upload New Logo</label>
+                                    <div class="flex items-center gap-3">
+                                        <input id="admin-logo-input" type="file" accept="image/*" class="flex-1 bg-neutral-950 border border-neutral-800 rounded-xl px-4 py-2.5 text-sm text-white focus:outline-none focus:border-brand transition-colors file:mr-3 file:py-1 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-bold file:bg-brand/10 file:text-brand">
+                                        <button onclick="handleLogoUpload()" id="logo-upload-btn" class="px-4 py-2.5 bg-brand hover:bg-brand-dark text-white text-xs font-bold rounded-xl transition-all flex items-center gap-2 shrink-0"><i class="fa-solid fa-upload"></i>Upload</button>
+                                    </div>
+                                    <p class="text-[10px] text-neutral-500 mt-2">Recommended: Square PNG/SVG with transparent background.</p>
+                                </div>
+                                <div class="pt-4 border-t border-neutral-800">
+                                    <button onclick="handleLogoDelete()" class="w-full py-3 bg-red-500/10 text-red-400 hover:bg-red-500 hover:text-white text-xs font-bold rounded-xl transition-all flex items-center justify-center gap-2"><i class="fa-solid fa-trash"></i>Reset to Default Logo</button>
+                                </div>
+                            </div>
+                            <div class="bg-neutral-950 p-6 rounded-2xl border border-neutral-800 flex flex-col items-center justify-center text-center">
+                                <p class="text-xs font-bold text-neutral-500 uppercase tracking-wider mb-4">Current Logo Preview</p>
+                                <div class="w-32 h-32 flex items-center justify-center ring-2 ring-neutral-800 rounded-3xl overflow-hidden dynamic-logo-container">
+                                    <!-- Preview -->
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+            <!-- DESIGNER -->
+            <div id="designer-dashboard" class="hidden space-y-8">
+                <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                    <div class="bg-neutral-900 p-5 rounded-2xl border border-neutral-800 shadow-xl flex items-center gap-4"><div class="p-3 bg-neutral-800 rounded-xl text-neutral-300"><i class="fa-solid fa-palette text-xl"></i></div><div><p class="text-xs font-semibold text-neutral-500 uppercase tracking-wider">My Works</p><h4 id="designer-stat-total" class="text-2xl font-black text-white mt-1">0</h4></div></div>
+                    <div class="bg-neutral-900 p-5 rounded-2xl border border-neutral-800 shadow-xl flex items-center gap-4"><div class="p-3 bg-orange-500/10 rounded-xl text-orange-500"><i class="fa-solid fa-spinner fa-spin text-xl"></i></div><div><p class="text-xs font-semibold text-neutral-500 uppercase tracking-wider">Pending</p><h4 id="designer-stat-pending" class="text-2xl font-black text-white mt-1">₹0</h4></div></div>
+                    <div class="bg-neutral-900 p-5 rounded-2xl border border-brand/20 shadow-xl flex items-center gap-4"><div class="p-3 bg-brand/10 rounded-xl text-brand"><i class="fa-solid fa-money-bill-transfer text-xl"></i></div><div><p class="text-xs font-semibold text-neutral-500 uppercase tracking-wider">Received</p><h4 id="designer-stat-paid" class="text-2xl font-black text-brand mt-1">₹0</h4></div></div>
+                </div>
+                <div class="bg-neutral-900 p-4 sm:p-6 rounded-2xl border border-neutral-800 shadow-xl">
+                    <h3 class="text-lg font-bold text-white mb-5 flex items-center gap-2"><i class="fa-solid fa-history text-brand"></i>My Project History</h3>
+                    <div class="overflow-x-auto -mx-4 sm:mx-0 px-4 sm:px-0"><table class="w-full text-left border-collapse min-w-[500px]"><thead><tr class="border-b border-neutral-800 text-xs font-bold text-neutral-500 uppercase tracking-wider"><th class="pb-3 text-center w-10">#</th><th class="pb-3 px-2">Date</th><th class="pb-3 px-2">Project</th><th class="pb-3 px-2">Amount</th><th class="pb-3 text-right">Status</th></tr></thead><tbody id="designer-task-tbody" class="text-sm divide-y divide-neutral-800/40"></tbody></table>
+                    <div id="designer-empty-state" class="hidden py-10 text-center text-neutral-600"><i class="fa-solid fa-wand-magic-sparkles text-2xl mb-2 block"></i><p class="text-sm">No projects yet.</p></div></div>
+                </div>
+            </div>
+        </div>
+
+        <!-- ===== PAGE: PORTFOLIO ===== -->
+        <div id="page-portfolio" class="hidden">
+            <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 mb-6">
+                <h2 class="text-xl font-extrabold text-white flex items-center gap-2"><i class="fa-solid fa-images text-brand"></i>Our Works Portfolio</h2>
+                <button id="add-portfolio-btn" onclick="document.getElementById('portfolio-form-wrap').classList.toggle('hidden')" class="hidden w-full sm:w-auto px-4 py-2 bg-brand hover:bg-brand-dark text-white font-bold text-sm rounded-xl transition-all items-center justify-center gap-2"><i class="fa-solid fa-plus"></i>Add Work</button>
+            </div>
+            <div id="portfolio-form-wrap" class="hidden bg-neutral-900 p-4 sm:p-6 rounded-2xl border border-neutral-800 shadow-xl mb-6">
+                <h3 class="text-lg font-bold text-white mb-4">Add Portfolio Work</h3>
+                <form onsubmit="handleAddPortfolio(event)" class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div><label class="block text-xs font-bold text-neutral-400 uppercase tracking-wider mb-2">Project Title</label><input id="pf-title" type="text" required class="w-full bg-neutral-950 border border-neutral-800 rounded-xl px-4 py-3 text-sm text-white focus:outline-none focus:border-brand transition-colors"></div>
+                    <div><label class="block text-xs font-bold text-neutral-400 uppercase tracking-wider mb-2">Designer Name</label><input id="pf-designer" type="text" required class="w-full bg-neutral-950 border border-neutral-800 rounded-xl px-4 py-3 text-sm text-white focus:outline-none focus:border-brand transition-colors"></div>
+                    <div><label class="block text-xs font-bold text-neutral-400 uppercase tracking-wider mb-2">Category</label><select id="pf-category" class="w-full bg-neutral-950 border border-neutral-800 rounded-xl px-4 py-3 text-sm text-white focus:outline-none focus:border-brand transition-colors"><option>Logo Design</option><option>Branding</option><option>Packaging</option><option>Social Media</option><option>Poster/Flyer</option><option>Illustration</option><option>General</option></select></div>
+                    <div><label class="block text-xs font-bold text-neutral-400 uppercase tracking-wider mb-2">Image File</label><input id="pf-image" type="file" accept="image/*" class="w-full bg-neutral-950 border border-neutral-800 rounded-xl px-4 py-2.5 text-sm text-white focus:outline-none focus:border-brand transition-colors file:mr-3 file:py-1 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-bold file:bg-brand/10 file:text-brand"></div>
+                    <div class="sm:col-span-2"><label class="block text-xs font-bold text-neutral-400 uppercase tracking-wider mb-2">Description</label><textarea id="pf-desc" rows="2" class="w-full bg-neutral-950 border border-neutral-800 rounded-xl px-4 py-3 text-sm text-white focus:outline-none focus:border-brand transition-colors"></textarea></div>
+                    <div class="sm:col-span-2"><button type="submit" class="w-full py-3 bg-brand hover:bg-brand-dark text-white font-bold text-sm rounded-xl transition-all flex items-center justify-center gap-2"><i class="fa-solid fa-upload"></i>Upload to Portfolio</button></div>
+                </form>
+            </div>
+            <div id="portfolio-grid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6"></div>
+            <div id="portfolio-empty" class="hidden py-16 text-center text-neutral-600"><i class="fa-solid fa-images text-3xl mb-3 block"></i><p>No portfolio items yet.</p></div>
+        </div>
+
+        <!-- ===== PAGE: RESOURCES ===== -->
+        <div id="page-resources" class="hidden">
+            <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 mb-6">
+                <h2 class="text-xl font-extrabold text-white flex items-center gap-2"><i class="fa-solid fa-folder-open text-brand"></i>Design Resources</h2>
+                <button onclick="document.getElementById('resource-form-wrap').classList.toggle('hidden')" class="w-full sm:w-auto px-4 py-2 bg-brand hover:bg-brand-dark text-white font-bold text-sm rounded-xl transition-all flex items-center justify-center gap-2"><i class="fa-solid fa-cloud-arrow-up"></i>Upload Resource</button>
+            </div>
+            <div id="resource-form-wrap" class="hidden bg-neutral-900 p-4 sm:p-6 rounded-2xl border border-neutral-800 shadow-xl mb-6">
+                <h3 class="text-lg font-bold text-white mb-4">Upload Resource</h3>
+                <form onsubmit="handleUploadResource(event)" class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div><label class="block text-xs font-bold text-neutral-400 uppercase tracking-wider mb-2">Resource Title</label><input id="res-title" type="text" required class="w-full bg-neutral-950 border border-neutral-800 rounded-xl px-4 py-3 text-sm text-white focus:outline-none focus:border-brand transition-colors"></div>
+                    <div><label class="block text-xs font-bold text-neutral-400 uppercase tracking-wider mb-2">Category</label><select id="res-category" class="w-full bg-neutral-950 border border-neutral-800 rounded-xl px-4 py-3 text-sm text-white focus:outline-none focus:border-brand transition-colors"><option>PSD</option><option>AI</option><option>PNG</option><option>JPG</option><option>Font</option><option>SVG</option><option>Template</option><option>Other</option></select></div>
+                    <div class="sm:col-span-2"><label class="block text-xs font-bold text-neutral-400 uppercase tracking-wider mb-2">File</label><input id="res-file" type="file" required class="w-full bg-neutral-950 border border-neutral-800 rounded-xl px-4 py-2.5 text-sm text-white focus:outline-none focus:border-brand transition-colors file:mr-3 file:py-1 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-bold file:bg-brand/10 file:text-brand"></div>
+                    <div class="sm:col-span-2"><label class="block text-xs font-bold text-neutral-400 uppercase tracking-wider mb-2">Description</label><textarea id="res-desc" rows="2" class="w-full bg-neutral-950 border border-neutral-800 rounded-xl px-4 py-3 text-sm text-white focus:outline-none focus:border-brand transition-colors"></textarea></div>
+                    <div class="sm:col-span-2"><button type="submit" class="w-full py-3 bg-brand hover:bg-brand-dark text-white font-bold text-sm rounded-xl transition-all flex items-center justify-center gap-2"><i class="fa-solid fa-upload"></i>Upload Resource</button></div>
+                </form>
+            </div>
+            <div class="flex gap-2 overflow-x-auto no-scrollbar pb-2 mb-6" id="resource-filters">
+                <button onclick="filterResources('all')" class="res-filter whitespace-nowrap px-3 py-1.5 text-xs font-bold rounded-lg bg-brand/10 text-brand border border-brand/30">All</button>
+                <button onclick="filterResources('PSD')" class="res-filter whitespace-nowrap px-3 py-1.5 text-xs font-bold rounded-lg bg-neutral-800 text-neutral-400 border border-neutral-700">PSD</button>
+                <button onclick="filterResources('AI')" class="res-filter whitespace-nowrap px-3 py-1.5 text-xs font-bold rounded-lg bg-neutral-800 text-neutral-400 border border-neutral-700">AI</button>
+                <button onclick="filterResources('PNG')" class="res-filter whitespace-nowrap px-3 py-1.5 text-xs font-bold rounded-lg bg-neutral-800 text-neutral-400 border border-neutral-700">PNG</button>
+                <button onclick="filterResources('JPG')" class="res-filter whitespace-nowrap px-3 py-1.5 text-xs font-bold rounded-lg bg-neutral-800 text-neutral-400 border border-neutral-700">JPG</button>
+                <button onclick="filterResources('Font')" class="res-filter whitespace-nowrap px-3 py-1.5 text-xs font-bold rounded-lg bg-neutral-800 text-neutral-400 border border-neutral-700">Font</button>
+                <button onclick="filterResources('SVG')" class="res-filter whitespace-nowrap px-3 py-1.5 text-xs font-bold rounded-lg bg-neutral-800 text-neutral-400 border border-neutral-700">SVG</button>
+                <button onclick="filterResources('Template')" class="res-filter whitespace-nowrap px-3 py-1.5 text-xs font-bold rounded-lg bg-neutral-800 text-neutral-400 border border-neutral-700">Template</button>
+                <button onclick="filterResources('Other')" class="res-filter whitespace-nowrap px-3 py-1.5 text-xs font-bold rounded-lg bg-neutral-800 text-neutral-400 border border-neutral-700">Other</button>
+            </div>
+            <div id="resources-grid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4"></div>
+            <div id="resources-empty" class="hidden py-16 text-center text-neutral-600"><i class="fa-solid fa-box-archive text-3xl mb-3 block"></i><p>No resources uploaded yet.</p></div>
+        </div>
+
+        <!-- ===== PAGE: SETTINGS ===== -->
+        <div id="page-settings" class="hidden">
+            <h2 class="text-xl font-extrabold text-white mb-6 flex items-center gap-2"><i class="fa-solid fa-gear text-brand"></i>Account Settings</h2>
+            <div class="max-w-xl space-y-6">
+                <div class="bg-neutral-900 p-6 rounded-2xl border border-neutral-800 shadow-xl">
+                    <h3 class="text-lg font-bold text-white mb-4 flex items-center gap-2"><i class="fa-solid fa-user text-brand"></i>Profile Info</h3>
+                    <div class="space-y-3">
+                        <div class="flex justify-between items-center py-2 border-b border-neutral-800"><span class="text-xs font-bold text-neutral-500 uppercase">Name</span><span id="set-name" class="text-sm text-white font-semibold"></span></div>
+                        <div class="flex justify-between items-center py-2 border-b border-neutral-800"><span class="text-xs font-bold text-neutral-500 uppercase">Username</span><span id="set-username" class="text-sm text-white font-mono"></span></div>
+                        <div class="flex justify-between items-center py-2 border-b border-neutral-800"><span class="text-xs font-bold text-neutral-500 uppercase">Role</span><span id="set-role" class="text-sm text-brand font-bold capitalize"></span></div>
+                    </div>
+                </div>
+                <div class="bg-neutral-900 p-6 rounded-2xl border border-neutral-800 shadow-xl">
+                    <h3 class="text-lg font-bold text-white mb-4 flex items-center gap-2"><i class="fa-solid fa-key text-orange-400"></i>Change Password</h3>
+                    <form onsubmit="handleChangePassword(event)" class="space-y-4">
+                        <div><label class="block text-xs font-bold text-neutral-400 uppercase tracking-wider mb-2">Current Password</label><input id="set-old-pass" type="password" required class="w-full bg-neutral-950 border border-neutral-800 rounded-xl px-4 py-3 text-sm text-white focus:outline-none focus:border-brand transition-colors"></div>
+                        <div><label class="block text-xs font-bold text-neutral-400 uppercase tracking-wider mb-2">New Password</label><input id="set-new-pass" type="password" required minlength="6" class="w-full bg-neutral-950 border border-neutral-800 rounded-xl px-4 py-3 text-sm text-white focus:outline-none focus:border-brand transition-colors"></div>
+                        <div><label class="block text-xs font-bold text-neutral-400 uppercase tracking-wider mb-2">Confirm New Password</label><input id="set-confirm-pass" type="password" required minlength="6" class="w-full bg-neutral-950 border border-neutral-800 rounded-xl px-4 py-3 text-sm text-white focus:outline-none focus:border-brand transition-colors"></div>
+                        <button type="submit" class="w-full py-3 bg-orange-500 hover:bg-orange-600 text-white font-bold text-sm rounded-xl transition-all flex items-center justify-center gap-2"><i class="fa-solid fa-save"></i>Update Password</button>
+                    </form>
+                </div>
+            </div>
+        </div>
+    </main>
+
+    <footer class="bg-neutral-950 border-t border-neutral-900 py-5 text-center text-xs text-neutral-500 mt-auto">
+        <div class="max-w-7xl mx-auto px-4 flex flex-col sm:flex-row items-center justify-between gap-3">
+            <p>&copy; 2026 <span class="text-neutral-400 font-bold">graphi.qo works</span></p>
+            <a href="https://www.instagram.com/graphi.qo/" target="_blank" class="hover:text-brand transition-colors flex items-center gap-1.5 font-semibold"><i class="fa-brands fa-instagram text-base"></i>@graphi.qo</a>
+        </div>
+    </footer>
+</div>
+
+<script>
+// ===== DATA LOADERS =====
+async function loadUsers() { 
+    const {data,error} = await db.from('users').select('*'); 
+    if(error){
+        console.error('Database Error:', error);
+        showNotification('Database Error: ' + error.message, 'error');
+        return null; // Return null to distinguish from empty array
+    } 
+    return data||[]; 
+}
+async function loadTasks() { const {data,error} = await db.from('tasks').select('*').order('date',{ascending:false}); if(error){console.error(error);return[];} return data||[]; }
+async function loadPendingInvites() { const {data,error} = await db.from('invites').select('*').eq('status','pending').order('created_at',{ascending:false}); if(error){return[];} return data||[]; }
+async function loadPortfolio() { const {data,error} = await db.from('portfolio').select('*').order('created_at',{ascending:false}); if(error){return[];} return data||[]; }
+async function loadResources() { const {data,error} = await db.from('resources').select('*').order('created_at',{ascending:false}); if(error){return[];} return data||[]; }
+
+// ===== AUTH =====
+async function handleLoginForm(e) {
+    e.preventDefault();
+    const username = document.getElementById('login-username').value.trim(), password = document.getElementById('login-password').value;
+    const errorEl = document.getElementById('login-error'), btn = document.getElementById('login-btn');
+    errorEl.classList.add('hidden'); btn.disabled = true; btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> <span>Signing in...</span>';
+    try {
+        users = await loadUsers();
+        if(users === null) throw new Error('Could not connect to database. Check your console for details.');
+        if(users.length === 0) throw new Error('No users found in database. Please run the setup SQL first.');
+        
+        const user = users.find(u => u.username===username && u.password===password);
+        if(!user){ errorEl.textContent='Invalid username or password.'; errorEl.classList.remove('hidden'); btn.disabled=false; btn.innerHTML='<i class="fa-solid fa-right-to-bracket"></i><span>Sign In</span>'; return; }
+        currentUser = user; 
+        localStorage.setItem('graphi_user', JSON.stringify(currentUser));
+        tasks = await loadTasks();
+        enterDashboard(); document.getElementById('login-form').reset();
+    } catch(err) { errorEl.textContent=err.message; errorEl.classList.remove('hidden'); }
+    btn.disabled=false; btn.innerHTML='<i class="fa-solid fa-right-to-bracket"></i><span>Sign In</span>';
+}
+
+async function handleSignupForm(e) {
+    e.preventDefault();
+    const name=document.getElementById('signup-name').value.trim(), username=document.getElementById('signup-username').value.trim();
+    const password=document.getElementById('signup-password').value, confirm=document.getElementById('signup-confirm').value;
+    const errorEl=document.getElementById('signup-error'), btn=document.getElementById('signup-btn');
+    errorEl.classList.add('hidden');
+    if(password!==confirm){errorEl.textContent='Passwords do not match.';errorEl.classList.remove('hidden');return;}
+    btn.disabled=true; btn.innerHTML='<i class="fa-solid fa-spinner fa-spin"></i> Creating...';
+    const token = new URLSearchParams(window.location.search).get('invite');
+    const allUsers = await loadUsers();
+    if(allUsers.find(u=>u.username===username)){errorEl.textContent='Username taken.';errorEl.classList.remove('hidden');btn.disabled=false;btn.innerHTML='<i class="fa-solid fa-user-check"></i><span>Create Account</span>';return;}
+    const {data:invite} = await db.from('invites').select('*').eq('token',token).eq('status','pending').single();
+    if(!invite){errorEl.textContent='Invalid or expired invite.';errorEl.classList.remove('hidden');btn.disabled=false;btn.innerHTML='<i class="fa-solid fa-user-check"></i><span>Create Account</span>';return;}
+    const {data:newUser,error:uErr} = await db.from('users').insert([{name,username,password,role:invite.role}]).select().single();
+    if(uErr){errorEl.textContent='Error: '+uErr.message;errorEl.classList.remove('hidden');btn.disabled=false;btn.innerHTML='<i class="fa-solid fa-user-check"></i><span>Create Account</span>';return;}
+    await db.from('invites').update({status:'used',used_by:newUser.id}).eq('token',token);
+    currentUser=newUser; 
+    localStorage.setItem('graphi_user', JSON.stringify(currentUser));
+    tasks=await loadTasks(); window.history.replaceState({},'',window.location.pathname); enterDashboard(); showNotification('Account created!'); btn.disabled=false; btn.innerHTML='<i class="fa-solid fa-user-check"></i><span>Create Account</span>';
+}
+
+function enterDashboard() {
+    showScreen('main-screen'); showPage('dashboard');
+    checkPaymentReminders();
+    const u = currentUser;
+    document.getElementById('nav-user-name').innerText=u.name; document.getElementById('nav-user-role').innerText=u.role+' Account';
+    document.getElementById('welcome-title').innerText=`Welcome back, ${u.name.split(' ')[0]}!`;
+    if(u.role==='admin'){
+        document.getElementById('welcome-sub').innerText="Manage works, users, portfolio, and resources.";
+        document.getElementById('admin-dashboard').classList.remove('hidden'); document.getElementById('designer-dashboard').classList.add('hidden');
+        document.getElementById('add-portfolio-btn').classList.remove('hidden'); document.getElementById('add-portfolio-btn').classList.add('flex');
+        initAdminDashboard();
+    } else {
+        document.getElementById('welcome-sub').innerText="Check your progress, view portfolio and download resources.";
+        document.getElementById('admin-dashboard').classList.add('hidden'); document.getElementById('designer-dashboard').classList.remove('hidden');
+        document.getElementById('add-portfolio-btn').classList.add('hidden');
+        initDesignerDashboard();
+    }
+    document.getElementById('set-name').innerText=u.name; document.getElementById('set-username').innerText=u.username; document.getElementById('set-role').innerText=u.role;
+    showNotification(`Logged in as ${u.name}`);
+}
+
+function handleLogout(){ currentUser=null; localStorage.removeItem('graphi_user'); showScreen('auth-screen'); showNotification('Logged out.'); }
+
+// ===== ADMIN TABS =====
+function switchAdminTab(tab) {
+    const wp=document.getElementById('admin-works-panel'),up=document.getElementById('admin-users-panel'),sp=document.getElementById('admin-settings-panel');
+    const tw=document.getElementById('atab-works'),tu=document.getElementById('atab-users'),ts=document.getElementById('atab-settings');
+    
+    [wp, up, sp].forEach(p => p.classList.add('hidden'));
+    [tw, tu, ts].forEach(b => b.className="whitespace-nowrap px-4 py-2 text-xs sm:text-sm font-bold rounded-xl transition-all bg-neutral-800 text-neutral-400 border border-neutral-700 hover:text-white");
+
+    if(tab==='works'){
+        wp.classList.remove('hidden');
+        tw.className="whitespace-nowrap px-4 py-2 text-xs sm:text-sm font-bold rounded-xl transition-all bg-brand/10 text-brand border border-brand/30";
+    } else if(tab==='users'){
+        up.classList.remove('hidden');
+        tu.className="whitespace-nowrap px-4 py-2 text-xs sm:text-sm font-bold rounded-xl transition-all bg-brand/10 text-brand border border-brand/30";
+        renderUsersTab();
+    } else if(tab==='settings'){
+        sp.classList.remove('hidden');
+        ts.className="whitespace-nowrap px-4 py-2 text-xs sm:text-sm font-bold rounded-xl transition-all bg-brand/10 text-brand border border-brand/30";
+    }
+}
+
+async function handleLogoUpload() {
+    const fileInput = document.getElementById('admin-logo-input'), btn = document.getElementById('logo-upload-btn');
+    if(!fileInput.files.length) { showNotification('Please select an image file first.', 'error'); return; }
+    
+    btn.disabled = true; btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i>';
+    const file = fileInput.files[0];
+    
+    // Check file size (limit to 1MB for Base64 storage)
+    if (file.size > 1024 * 1024) {
+        showNotification('Logo file too large. Please use an image under 1MB.', 'error');
+        btn.disabled = false; btn.innerHTML = '<i class="fa-solid fa-upload"></i>Upload';
+        return;
+    }
+
+    const reader = new FileReader();
+    reader.onload = async (e) => {
+        const base64Data = e.target.result;
+        try {
+            const {error: dbErr} = await db.from('settings').upsert({key: 'logo_url', value: base64Data});
+            if(dbErr) throw dbErr;
+            
+            await loadLogo();
+            showNotification('Logo updated successfully!');
+            fileInput.value = '';
+        } catch(err) {
+            showNotification('Error: ' + err.message, 'error');
+        } finally {
+            btn.disabled = false; btn.innerHTML = '<i class="fa-solid fa-upload"></i>Upload';
+        }
+    };
+    reader.onerror = () => {
+        showNotification('Error reading file.', 'error');
+        btn.disabled = false; btn.innerHTML = '<i class="fa-solid fa-upload"></i>Upload';
+    };
+    reader.readAsDataURL(file);
+}
+
+async function handleLogoDelete() {
+    if(!confirm('Reset to default logo?')) return;
+    try {
+        const {error} = await db.from('settings').delete().eq('key', 'logo_url');
+        if(error) throw error;
+        await loadLogo();
+        showNotification('Logo reset to default.');
+    } catch(err) {
+        showNotification('Error: ' + err.message, 'error');
+    }
+}
+
+// ===== ADMIN WORKS =====
+async function initAdminDashboard() {
+    const dd=document.getElementById('new-task-designer'); dd.innerHTML='<option value="" disabled selected>Select Designer...</option>';
+    users.filter(u=>u.role==='designer').forEach(d=>{dd.innerHTML+=`<option value="${d.id}">${d.name}</option>`;});
+    renderAdminStats(); renderAdminTasks();
+}
+function renderAdminStats(){ const tp=tasks.filter(t=>t.status==='pending').reduce((s,t)=>s+t.amount,0),td=tasks.filter(t=>t.status==='paid').reduce((s,t)=>s+t.amount,0); document.getElementById('admin-stat-total').innerText=tasks.length; document.getElementById('admin-stat-pending').innerText=`₹${tp}`; document.getElementById('admin-stat-paid').innerText=`₹${td}`; }
+function renderAdminTasks(){
+    const tbody=document.getElementById('admin-task-tbody'),sv=document.getElementById('search-bar').value.toLowerCase(); tbody.innerHTML='';
+    let ft=tasks.filter(t=>{const d=users.find(u=>u.id==t.designer_id);return t.title.toLowerCase().includes(sv)||(d?d.name.toLowerCase():'').includes(sv);});
+    if(!ft.length){document.getElementById('admin-empty-state').classList.remove('hidden');} else {
+        document.getElementById('admin-empty-state').classList.add('hidden');
+        ft.forEach((t,i)=>{const d=users.find(u=>u.id==t.designer_id),sc=t.status==='paid'?'bg-brand/10 text-brand ring-1 ring-brand/20':'bg-orange-500/10 text-orange-400 ring-1 ring-orange-500/20';
+        const ab=t.status==='pending'?`<button onclick="handleMarkPaid('${t.id}')" class="px-2 py-1 text-xs bg-brand/10 text-brand hover:bg-brand hover:text-white rounded-lg transition-colors border border-brand/30">Mark Paid</button>`:`<span class="text-xs text-neutral-500 italic">Done</span>`;
+        tbody.innerHTML+=`<tr class="hover:bg-neutral-800/10"><td class="py-3 text-center text-xs text-neutral-600">${i+1}</td><td class="py-3 px-2 text-xs text-neutral-400">${t.date}</td><td class="py-3 px-2 text-xs font-semibold text-white">${t.title}</td><td class="py-3 px-2 text-xs text-neutral-300">${d?d.name:'?'}</td><td class="py-3 px-2 text-xs font-bold text-brand">₹${t.amount}</td><td class="py-3 px-2 text-center"><span class="px-2 py-0.5 text-[10px] uppercase font-bold rounded-full ${sc}">${t.status}</span></td><td class="py-3 text-right">${ab}</td></tr>`;});
+    }
+}
+async function handleAddTask(e){ e.preventDefault(); const ti=document.getElementById('new-task-title'),ds=document.getElementById('new-task-designer'),am=document.getElementById('new-task-amount');
+    const {error}=await db.from('tasks').insert([{title:ti.value,designer_id:ds.value,amount:parseInt(am.value),status:'pending',date:new Date().toISOString().split('T')[0]}]);
+    if(error){showNotification('Error: '+error.message,'error');return;} tasks=await loadTasks(); ti.value='';ds.value='';am.value=''; renderAdminStats();renderAdminTasks(); showNotification('Project saved.'); }
+async function handleMarkPaid(id){ const {error}=await db.from('tasks').update({status:'paid'}).eq('id',id); if(error){showNotification('Error: '+error.message,'error');return;} tasks=await loadTasks();renderAdminStats();renderAdminTasks();showNotification('Payment cleared!'); }
+
+// ===== ADMIN USERS =====
+async function renderUsersTab(){
+    users=await loadUsers(); const tbody=document.getElementById('admin-users-tbody'); tbody.innerHTML='';
+    users.forEach((u,i)=>{const rc=u.role==='admin'?'bg-brand/10 text-brand ring-1 ring-brand/20':'bg-blue-500/10 text-blue-400 ring-1 ring-blue-500/20';
+    tbody.innerHTML+=`<tr class="hover:bg-neutral-800/10"><td class="py-3 text-center text-xs text-neutral-600">${i+1}</td><td class="py-3 px-2 text-xs font-semibold text-white">${u.name}</td><td class="py-3 px-2 text-xs text-neutral-300 font-mono">${u.username||'-'}</td><td class="py-3 px-2 text-xs text-neutral-300 font-mono">${u.password||'-'}</td><td class="py-3 px-2 text-center"><span class="px-2 py-0.5 text-[10px] uppercase font-bold rounded-full ${rc}">${u.role}</span></td><td class="py-3 text-right text-xs text-neutral-500">${u.created_at?new Date(u.created_at).toLocaleDateString():'-'}</td></tr>`;});
+    const invites=await loadPendingInvites(),sec=document.getElementById('pending-invites-section'),list=document.getElementById('pending-invites-list');
+    if(invites.length){sec.classList.remove('hidden');list.innerHTML='';invites.forEach(inv=>{const link=`${window.location.origin}${window.location.pathname}?invite=${inv.token}`;
+    list.innerHTML+=`<div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3 bg-neutral-950 border border-neutral-800 rounded-xl"><div><span class="text-xs font-bold text-white uppercase">${inv.role}</span><span class="text-[10px] text-neutral-500 ml-2">${new Date(inv.created_at).toLocaleDateString()}</span></div><div class="flex items-center gap-2"><input type="text" value="${link}" readonly class="bg-neutral-900 border border-neutral-800 rounded-lg px-3 py-1.5 text-[10px] text-white font-mono w-60 focus:outline-none"><button onclick="navigator.clipboard.writeText('${link}');showNotification('Copied!')" class="px-3 py-1.5 bg-brand/10 text-brand text-[10px] font-bold rounded-lg">Copy</button><button onclick="cancelInvite('${inv.token}')" class="px-3 py-1.5 bg-red-500/10 text-red-400 text-[10px] font-bold rounded-lg">Cancel</button></div></div>`;});} else sec.classList.add('hidden');
+}
+async function handleCreateInvite(e){ e.preventDefault(); const role=document.getElementById('invite-role').value,token='inv_'+Date.now()+'_'+Math.random().toString(36).substr(2,9);
+    const {error}=await db.from('invites').insert([{token,role,status:'pending'}]); if(error){showNotification('Error: '+error.message,'error');return;}
+    document.getElementById('invite-link-input').value=`${window.location.origin}${window.location.pathname}?invite=${token}`; document.getElementById('invite-link-box').classList.remove('hidden'); document.getElementById('invite-role').value=''; renderUsersTab(); showNotification('Invite link generated!'); }
+function copyInviteLink(){ navigator.clipboard.writeText(document.getElementById('invite-link-input').value); showNotification('Link copied!'); }
+async function cancelInvite(t){ await db.from('invites').update({status:'cancelled'}).eq('token',t); renderUsersTab(); showNotification('Invite cancelled.'); }
+
+// ===== DESIGNER =====
+function initDesignerDashboard(){ if(!currentUser)return; const mt=tasks.filter(t=>t.designer_id==currentUser.id);
+    document.getElementById('designer-stat-total').innerText=mt.length; document.getElementById('designer-stat-pending').innerText=`₹${mt.filter(t=>t.status==='pending').reduce((s,t)=>s+t.amount,0)}`; document.getElementById('designer-stat-paid').innerText=`₹${mt.filter(t=>t.status==='paid').reduce((s,t)=>s+t.amount,0)}`; renderDesignerTasks(mt); }
+function renderDesignerTasks(mt){ const tbody=document.getElementById('designer-task-tbody'); tbody.innerHTML='';
+    if(!mt.length){document.getElementById('designer-empty-state').classList.remove('hidden');} else {document.getElementById('designer-empty-state').classList.add('hidden');
+    mt.forEach((t,i)=>{const sc=t.status==='paid'?'bg-brand/10 text-brand ring-1 ring-brand/20':'bg-orange-500/10 text-orange-400 ring-1 ring-orange-500/20';
+    tbody.innerHTML+=`<tr class="hover:bg-neutral-800/10"><td class="py-3 text-center text-xs text-neutral-600">${i+1}</td><td class="py-3 px-2 text-xs text-neutral-400">${t.date}</td><td class="py-3 px-2 text-xs font-semibold text-white">${t.title}</td><td class="py-3 px-2 text-xs font-bold text-brand">₹${t.amount}</td><td class="py-3 text-right"><span class="px-2 py-1 text-[10px] uppercase font-bold rounded-full ${sc}">${t.status==='paid'?'Paid':'Pending'}</span></td></tr>`;});}}
+
+// ===== PORTFOLIO =====
+async function renderPortfolio(){
+    portfolioItems = await loadPortfolio(); const grid=document.getElementById('portfolio-grid'),empty=document.getElementById('portfolio-empty');
+    grid.innerHTML='';
+    if(!portfolioItems.length){empty.classList.remove('hidden');} else {empty.classList.add('hidden');
+    portfolioItems.forEach(item=>{
+        const imgHtml = item.image_url ? `<img src="${item.image_url}" class="w-full h-48 object-cover rounded-t-xl" alt="${item.title}">` : `<div class="w-full h-48 bg-neutral-800 rounded-t-xl flex items-center justify-center"><i class="fa-solid fa-image text-4xl text-neutral-700"></i></div>`;
+        grid.innerHTML+=`<div class="bg-neutral-900 rounded-xl border border-neutral-800 shadow-xl overflow-hidden hover:border-brand/30 transition-all">
+            ${imgHtml}
+            <div class="p-5">
+                <div class="flex items-center justify-between mb-2"><span class="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-brand/10 text-brand">${item.category||'General'}</span><span class="text-[10px] text-neutral-500">${new Date(item.created_at).toLocaleDateString()}</span></div>
+                <h4 class="text-sm font-bold text-white mb-1">${item.title}</h4>
+                <p class="text-xs text-neutral-400 mb-3">${item.description||''}</p>
+                <div class="flex items-center gap-2"><div class="w-6 h-6 rounded-full bg-blue-500/10 flex items-center justify-center"><i class="fa-solid fa-palette text-[8px] text-blue-400"></i></div><span class="text-xs text-neutral-300 font-medium">${item.designer_name}</span></div>
+            </div>
+            ${currentUser&&currentUser.role==='admin'?`<div class="px-5 pb-4"><button onclick="deletePortfolio(${item.id})" class="w-full py-2 bg-red-500/10 text-red-400 hover:bg-red-500 hover:text-white text-xs font-bold rounded-lg transition-all"><i class="fa-solid fa-trash mr-1"></i>Delete</button></div>`:''}
+        </div>`;
+    });}
+}
+
+async function handleAddPortfolio(e){
+    e.preventDefault(); const title=document.getElementById('pf-title').value, designer=document.getElementById('pf-designer').value;
+    const category=document.getElementById('pf-category').value, desc=document.getElementById('pf-desc').value, fileInput=document.getElementById('pf-image');
+    let imageUrl = null;
+    if(fileInput.files.length>0){
+        const file=fileInput.files[0], ext=file.name.split('.').pop(), fileName=`${Date.now()}_${Math.random().toString(36).substr(2,6)}.${ext}`;
+        const {data,error}=await db.storage.from('portfolio').upload(fileName,file,{cacheControl:'3600',upsert:false});
+        if(error){
+            if(error.message.includes('Bucket not found')) {
+                showNotification('Storage bucket "portfolio" not found. Please create a public bucket named "portfolio" in your Supabase dashboard.', 'error');
+            } else {
+                showNotification('Image upload failed: '+error.message,'error');
+            }
+            return;
+        }
+        const {data:urlData}=db.storage.from('portfolio').getPublicUrl(fileName); imageUrl=urlData.publicUrl;
+    }
+    const {error}=await db.from('portfolio').insert([{title,description:desc,designer_name:designer,category,image_url:imageUrl,created_by:currentUser.id}]);
+    if(error){showNotification('Error: '+error.message,'error');return;}
+    document.getElementById('portfolio-form-wrap').classList.add('hidden'); e.target.reset(); renderPortfolio(); showNotification('Portfolio item added!');
+}
+
+async function deletePortfolio(id){ const {error}=await db.from('portfolio').delete().eq('id',id); if(error){showNotification('Error: '+error.message,'error');return;} renderPortfolio(); showNotification('Deleted.'); }
+
+// ===== RESOURCES =====
+let currentResourceFilter = 'all';
+async function renderResources(){
+    resourcesList = await loadResources(); const grid=document.getElementById('resources-grid'),empty=document.getElementById('resources-empty'); grid.innerHTML='';
+    let filtered = currentResourceFilter==='all' ? resourcesList : resourcesList.filter(r=>r.category===currentResourceFilter);
+    if(!filtered.length){empty.classList.remove('hidden');} else {empty.classList.add('hidden');
+    const icons={PSD:'fa-file-image text-blue-400',AI:'fa-bezier-curve text-orange-400',PNG:'fa-image text-green-400',JPG:'fa-image text-yellow-400',Font:'fa-font text-purple-400',SVG:'fa-code text-pink-400',Template:'fa-file-lines text-cyan-400',Other:'fa-file text-neutral-400'};
+    filtered.forEach(r=>{
+        const icon=icons[r.category]||icons.Other, size=r.file_size?(r.file_size>1048576?(r.file_size/1048576).toFixed(1)+' MB':(r.file_size/1024).toFixed(0)+' KB'):'—';
+        grid.innerHTML+=`<div class="bg-neutral-900 p-5 rounded-xl border border-neutral-800 shadow-xl hover:border-brand/30 transition-all">
+            <div class="flex items-start justify-between mb-3"><div class="p-3 bg-neutral-800 rounded-xl"><i class="fa-solid ${icon} text-xl"></i></div><span class="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-neutral-800 text-neutral-400">${r.category}</span></div>
+            <h4 class="text-sm font-bold text-white mb-1">${r.title}</h4>
+            <p class="text-xs text-neutral-500 mb-3">${r.description||''}</p>
+            <div class="flex items-center justify-between text-[10px] text-neutral-500 mb-3"><span>${r.file_name}</span><span>${size}</span></div>
+            <div class="flex items-center justify-between"><span class="text-[10px] text-neutral-600"><i class="fa-solid fa-download mr-1"></i>${r.download_count||0} downloads</span>
+            <button onclick="downloadResource(${r.id},'${r.file_url}','${r.file_name}')" class="px-3 py-1.5 bg-brand/10 text-brand hover:bg-brand hover:text-white text-xs font-bold rounded-lg transition-all"><i class="fa-solid fa-download mr-1"></i>Download</button></div>
+            ${currentUser&&currentUser.role==='admin'?`<button onclick="deleteResource(${r.id},'${r.file_url}')" class="w-full mt-3 py-1.5 bg-red-500/10 text-red-400 hover:bg-red-500 hover:text-white text-[10px] font-bold rounded-lg transition-all"><i class="fa-solid fa-trash mr-1"></i>Delete</button>`:''}
+        </div>`;
+    });}
+}
+function filterResources(cat){
+    currentResourceFilter=cat;
+    document.querySelectorAll('.res-filter').forEach(b=>{b.className=b.textContent.trim()===cat||(cat==='all'&&b.textContent.trim()==='All')?'res-filter px-3 py-1.5 text-xs font-bold rounded-lg bg-brand/10 text-brand border border-brand/30':'res-filter px-3 py-1.5 text-xs font-bold rounded-lg bg-neutral-800 text-neutral-400 border border-neutral-700';});
+    renderResources();
+}
+async function downloadResource(id,url,name){
+    await db.from('resources').update({download_count:db.rpc('increment_download',{row_id:id})||0}).eq('id',id).catch(()=>{});
+    const {data}=await db.from('resources').select('download_count').eq('id',id).single();
+    if(data) await db.from('resources').update({download_count:(data.download_count||0)+1}).eq('id',id);
+    const a=document.createElement('a'); a.href=url; a.download=name; a.target='_blank'; document.body.appendChild(a); a.click(); a.remove();
+    renderResources(); showNotification('Download started!');
+}
+async function deleteResource(id,url){
+    try{const path=url.split('/resources/')[1]; if(path) await db.storage.from('resources').remove([path]);}catch(e){}
+    const {error}=await db.from('resources').delete().eq('id',id); if(error){showNotification('Error: '+error.message,'error');return;} renderResources(); showNotification('Deleted.');
+}
+async function handleUploadResource(e){
+    e.preventDefault(); const title=document.getElementById('res-title').value, category=document.getElementById('res-category').value;
+    const desc=document.getElementById('res-desc').value, fileInput=document.getElementById('res-file');
+    if(!fileInput.files.length){showNotification('Please select a file.','error');return;}
+    const file=fileInput.files[0], ext=file.name.split('.').pop(), fileName=`${Date.now()}_${Math.random().toString(36).substr(2,6)}.${ext}`;
+    const {data,error}=await db.storage.from('resources').upload(fileName,file,{cacheControl:'3600',upsert:false});
+    if(error){
+        if(error.message.includes('Bucket not found')) {
+            showNotification('Storage bucket "resources" not found. Please create a public bucket named "resources" in your Supabase dashboard.', 'error');
+        } else {
+            showNotification('Upload failed: '+error.message,'error');
+        }
+        return;
+    }
+    const {data:urlData}=db.storage.from('resources').getPublicUrl(fileName);
+    const {error:dbErr}=await db.from('resources').insert([{title,description:desc,file_url:urlData.publicUrl,file_name:file.name,file_type:ext,category,file_size:file.size,uploaded_by:currentUser.id}]);
+    if(dbErr){showNotification('DB Error: '+dbErr.message,'error');return;}
+    document.getElementById('resource-form-wrap').classList.add('hidden'); e.target.reset(); renderResources(); showNotification('Resource uploaded!');
+}
+
+// ===== SETTINGS =====
+async function handleChangePassword(e){
+    e.preventDefault(); const oldP=document.getElementById('set-old-pass').value, newP=document.getElementById('set-new-pass').value, confP=document.getElementById('set-confirm-pass').value;
+    if(currentUser.password!==oldP){showNotification('Current password is wrong.','error');return;}
+    if(newP!==confP){showNotification('New passwords do not match.','error');return;}
+    const {error}=await db.from('users').update({password:newP}).eq('id',currentUser.id);
+    if(error){showNotification('Error: '+error.message,'error');return;}
+    currentUser.password=newP; e.target.reset(); showNotification('Password updated successfully!');
+}
+
+// ===== INIT =====
+window.onload = async function(){
+    await loadLogo();
+    const storedUser = localStorage.getItem('graphi_user');
+    if(storedUser){
+        try {
+            currentUser = JSON.parse(storedUser);
+            users = await loadUsers();
+            tasks = await loadTasks();
+            enterDashboard();
+            return;
+        } catch(e) {
+            localStorage.removeItem('graphi_user');
+        }
+    }
+
+    const params=new URLSearchParams(window.location.search);
+    if(params.has('invite')){const t=params.get('invite');const {data:inv}=await db.from('invites').select('*').eq('token',t).eq('status','pending').single();if(inv)showScreen('signup-screen');else{showScreen('auth-screen');showNotification('Invalid invite link.','error');}}
+    else showScreen('auth-screen');
+};
+</script>
+</body>
+</html>
